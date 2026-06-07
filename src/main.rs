@@ -15,7 +15,7 @@ use storage::{read_last_path, write_last_path};
 use theme::{read_theme_dark, write_theme, Theme};
 
 actions!(
-    better_notes,
+    draft,
     [
         NewFile,
         OpenFile,
@@ -56,7 +56,7 @@ struct DocumentState {
     max_scroll_y: Pixels,
 }
 
-struct NotesApp {
+struct DraftApp {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) content: String,
     pub(crate) path: Option<PathBuf>,
@@ -76,7 +76,7 @@ struct NotesApp {
     pub(crate) max_scroll_y: Pixels,
 }
 
-impl NotesApp {
+impl DraftApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut app = Self {
             focus_handle: cx.focus_handle(),
@@ -322,7 +322,7 @@ impl NotesApp {
     }
 }
 
-impl Render for NotesApp {
+impl Render for DraftApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         let dirty_label = if self.dirty {
@@ -503,7 +503,7 @@ impl Render for NotesApp {
     }
 }
 
-impl NotesApp {
+impl DraftApp {
     fn new_file_action(&mut self, _: &NewFile, _: &mut Window, cx: &mut Context<Self>) {
         self.new_file(cx);
     }
@@ -561,7 +561,7 @@ impl NotesApp {
     }
 }
 
-impl Focusable for NotesApp {
+impl Focusable for DraftApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
@@ -673,8 +673,8 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {
-                name: "Better Notes".into(),
-                items: vec![MenuItem::action("Quit Better Notes", Quit)],
+                name: "Draft".into(),
+                items: vec![MenuItem::action("Quit Draft", Quit)],
             },
             Menu {
                 name: "File".into(),
@@ -711,12 +711,12 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Better Notes".into()),
+                        title: Some("Draft".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
                 },
-                |_, cx| cx.new(NotesApp::new),
+                |_, cx| cx.new(DraftApp::new),
             )
             .unwrap();
 

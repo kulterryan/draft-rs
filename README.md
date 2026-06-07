@@ -1,15 +1,43 @@
-# Better Notes
+# Draft
 
-A minimal macOS notepad-like app built with Rust, `eframe`, and `egui`.
+A minimal macOS text editor built with Rust and `gpui`.
 
 ## Features
 
-- Multiline text editor
-- New, Open, Save, and Save As actions
-- Native file dialogs via `rfd`
-- Dirty indicator for unsaved changes
-- Current file path and status bar
-- macOS-friendly shortcuts: Cmd+N, Cmd+O, Cmd+S, Cmd+Shift+S
+- Multi-tab editing with tab switching and close controls
+- New, Open, Save, and Save As file operations with native dialogs via `rfd`
+- Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
+- Mouse selection and scrolling
+- Dark/light theme toggle persisted at `~/.better-notes-theme`
+- Last opened/saved file persisted at `~/.better-notes-last`
+- Dirty indicators for unsaved changes in the toolbar, tab titles, and status path
+- Status bar with current file path and latest action/error message
+- Native macOS menus for app, file, tab, and edit actions
+- IME support through GPUI input handling and marked text ranges
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd+N | New file |
+| Cmd+T | New tab |
+| Cmd+W | Close tab |
+| Cmd+Shift+] | Next tab |
+| Cmd+Shift+[ | Previous tab |
+| Cmd+O | Open file |
+| Cmd+S | Save file |
+| Cmd+Shift+S | Save as |
+| Cmd+A | Select all |
+| Cmd+C | Copy |
+| Cmd+X | Cut |
+| Cmd+V | Paste |
+| Cmd+Q | Quit |
+| Enter | Insert newline |
+| Backspace | Delete previous grapheme or selection |
+| Delete | Delete next grapheme or selection |
+| Left / Right / Up / Down | Move cursor |
+| Shift+Left / Shift+Right | Extend selection |
+| Home / End | Move to line start/end |
 
 ## Run
 
@@ -17,11 +45,14 @@ A minimal macOS notepad-like app built with Rust, `eframe`, and `egui`.
 cargo run
 ```
 
-## Progress
+## Release Build
 
-- Scaffold created and project files are present.
-- Rust binaries found at `/Users/kulterryan/.cargo/bin/cargo` and `/Users/kulterryan/.cargo/bin/rustc`.
-- `cargo check` was attempted with the absolute cargo path.
-- `cargo check` is currently blocked by a crates.io SSL timeout downloading `config.json`.
-- Offline check failed because `eframe` is not cached.
-- Next steps: run `source ~/.cargo/env`, then `cargo check` and `cargo run` when network access is available.
+```sh
+cargo build --release
+```
+
+## Dependencies
+
+- `gpui`
+- `rfd`
+- `unicode-segmentation`

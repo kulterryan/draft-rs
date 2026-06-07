@@ -478,15 +478,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "better-notes"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "rfd",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.71.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1332,6 +1323,15 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "draft"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "rfd",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "dtor"

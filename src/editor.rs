@@ -9,7 +9,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Backspace, Copy, Cut, Delete, Down, End, Enter, Home, Left, NotesApp, Paste, Right, SelectAll,
+    Backspace, Copy, Cut, Delete, Down, End, Enter, Home, Left, DraftApp, Paste, Right, SelectAll,
     SelectLeft, SelectRight, Up,
 };
 
@@ -24,11 +24,11 @@ pub(crate) struct LineLayoutCache {
 }
 
 pub(crate) struct EditorElement {
-    app: Entity<NotesApp>,
+    app: Entity<DraftApp>,
 }
 
 impl EditorElement {
-    pub(crate) fn new(app: Entity<NotesApp>) -> Self {
+    pub(crate) fn new(app: Entity<DraftApp>) -> Self {
         Self { app }
     }
 }
@@ -47,7 +47,7 @@ pub(crate) struct EditorPrepaintState {
     max_scroll_y: Pixels,
 }
 
-impl NotesApp {
+impl DraftApp {
     pub(crate) fn reset_selection(&mut self) {
         self.selected_range = 0..0;
         self.selection_reversed = false;
@@ -392,7 +392,7 @@ impl NotesApp {
     }
 }
 
-impl EntityInputHandler for NotesApp {
+impl EntityInputHandler for DraftApp {
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
