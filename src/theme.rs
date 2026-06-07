@@ -38,18 +38,18 @@ impl Theme {
             }
         } else {
             Self {
-                root_bg: 0xf7f5ef,
-                toolbar_bg: 0xfffcf4,
-                editor_outer_bg: 0xf2efe7,
+                root_bg: 0xf5f7fb,
+                toolbar_bg: 0xffffff,
+                editor_outer_bg: 0xeef2f7,
                 editor_bg: 0xffffff,
-                border: 0xd7d2c6,
-                text: 0x1f2933,
-                muted_text: 0x5f6c7b,
-                control_bg: 0xf3eadb,
-                control_hover: 0xe7dcc9,
-                control_border: 0xc9bda9,
-                cursor: 0x1f6feb,
-                selection: 0x3366cc55,
+                border: 0xd6dde8,
+                text: 0x1f2937,
+                muted_text: 0x64748b,
+                control_bg: 0xf8fafc,
+                control_hover: 0xe2e8f0,
+                control_border: 0xcbd5e1,
+                cursor: 0x2563eb,
+                selection: 0x2563eb33,
             }
         }
     }
