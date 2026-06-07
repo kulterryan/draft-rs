@@ -35,6 +35,7 @@ pub(crate) struct LineLayoutCache {
     pub(crate) line_start: usize,
     pub(crate) line_end: usize,
     pub(crate) visual_index: usize,
+    pub(crate) logical_line_number: usize,
     pub(crate) line: WrappedLine,
 }
 
@@ -58,5 +59,18 @@ impl EditorElement {
 impl DraftApp {
     pub(crate) fn line_height(&self) -> Pixels {
         px(22.)
+    }
+
+    pub(crate) fn line_number_gutter_width(&self) -> Pixels {
+        if !self.show_line_numbers {
+            return px(0.);
+        }
+
+        let digits = self.logical_line_count().max(1).to_string().len() as f32;
+        px(16. + digits * 8.)
+    }
+
+    fn logical_line_count(&self) -> usize {
+        self.content.bytes().filter(|byte| *byte == b'\n').count() + 1
     }
 }

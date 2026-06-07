@@ -5,16 +5,18 @@ A minimal macOS text editor built with Rust and `gpui`.
 ## Features
 
 - Multi-tab editing with tab switching and close controls
-- New, Open, Save, and Save As file operations with native dialogs via `rfd`
+- New, Open, Save, and Save As file operations with native dialogs via `rfd`; untitled saves default to `.txt`
+- Custom titlebar with the active file name centered and common actions in a Settings dropdown
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
 - Mouse selection with single-click placement, Shift+click extension, double-click word selection, and triple-click paragraph selection; dragging after a double- or triple-click expands the selection in word or paragraph granularity; dragging outside the editor viewport autoscrolls continuously
 - Mouse wheel scrolling and a vertical scrollbar (click track to page-scroll, drag thumb to scroll freely)
+- Optional line-number gutter and footer current-line display, with view preferences persisted at `$XDG_CONFIG_HOME/draft-app/view-settings` or `~/.config/draft-app/view-settings`
 - Dark/light theme toggle persisted at `$XDG_CONFIG_HOME/draft-app/theme` or `~/.config/draft-app/theme`
 - Last opened/saved file persisted at `$XDG_CONFIG_HOME/draft-app/last-path` or `~/.config/draft-app/last-path`
 - Open file-backed tabs and active tab persisted at `$XDG_CONFIG_HOME/draft-app/notes-session` or `~/.config/draft-app/notes-session`
-- Dirty indicators for unsaved changes in the toolbar, tab titles, and status path
-- Status bar with current file path and latest action/error message
-- Native macOS menus for app, file, tab, and edit actions
+- Dirty indicators for unsaved changes in tab titles and the footer path
+- Status bar with current file path, current line number, save state, and latest action/error message
+- Native macOS menus for app, file, tab, view, and edit actions
 - IME support through GPUI input handling and marked text ranges
 
 ## Keyboard Shortcuts
@@ -26,6 +28,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Cmd+W | Close tab |
 | Cmd+Shift+] | Next tab |
 | Cmd+Shift+[ | Previous tab |
+| Cmd+1 ... Cmd+9 | Switch to tab 1 ... 9 |
 | Cmd+O | Open file |
 | Cmd+S | Save file |
 | Cmd+Shift+S | Save as |

@@ -5,8 +5,14 @@ struct PrepaintParagraph {
     origin: Point<Pixels>,
 }
 
+struct PrepaintLineNumber {
+    line: WrappedLine,
+    origin: Point<Pixels>,
+}
+
 pub(crate) struct EditorPrepaintState {
     paragraphs: Vec<PrepaintParagraph>,
+    line_numbers: Vec<PrepaintLineNumber>,
     lines: Vec<LineLayoutCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
@@ -63,13 +69,15 @@ impl Element for EditorElement {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = app.line_height();
+        let gutter_width = app.line_number_gutter_width();
+        let text_left = bounds.left() + gutter_width;
         let text_color = style.color;
         let shape_lines = |wrap_width: Pixels, window: &mut Window| {
             let mut paragraphs = Vec::new();
             let mut lines = Vec::new();
             let mut visual_line_index = 0;
 
-            for range in line_ranges(&app.content) {
+            for (logical_index, range) in line_ranges(&app.content).into_iter().enumerate() {
                 let line_text: SharedString = app.content[range.clone()].to_string().into();
                 let base_run = TextRun {
                     len: line_text.len(),
@@ -96,6 +104,7 @@ impl Element for EditorElement {
                             line_start: range.start,
                             line_end: range.end,
                             visual_index: 0,
+                            logical_line_number: logical_index + 1,
                             line: WrappedLine::default(),
                         });
                         visual_line_index += 1;
@@ -104,10 +113,8 @@ impl Element for EditorElement {
                 };
 
                 for wrapped in wrapped_lines {
-                    let paragraph_origin = point(
-                        bounds.left(),
-                        bounds.top() + line_height * visual_line_index,
-                    );
+                    let paragraph_origin =
+                        point(text_left, bounds.top() + line_height * visual_line_index);
                     for (visual_index, visual_range) in
                         visual_ranges(&wrapped, range.start).into_iter().enumerate()
                     {
@@ -117,6 +124,7 @@ impl Element for EditorElement {
                             line_start: range.start,
                             line_end: range.end,
                             visual_index,
+                            logical_line_number: logical_index + 1,
                             line: wrapped.clone(),
                         });
                         visual_line_index += 1;
@@ -131,18 +139,21 @@ impl Element for EditorElement {
             (paragraphs, lines)
         };
 
-        let full_wrap_width = bounds.size.width.max(px(1.));
+        let full_wrap_width = (bounds.size.width - gutter_width).max(px(1.));
         let (mut paragraphs, mut lines) = shape_lines(full_wrap_width, window);
         let content_height = line_height * lines.len().max(1);
         let mut max_scroll_y = (content_height - bounds.size.height).max(px(0.));
-        if max_scroll_y > px(0.) && bounds.size.width > scrollbar_reserved_width() + px(1.) {
-            let reserved_wrap_width = bounds.size.width - scrollbar_reserved_width();
+        if max_scroll_y > px(0.)
+            && bounds.size.width > gutter_width + scrollbar_reserved_width() + px(1.)
+        {
+            let reserved_wrap_width = bounds.size.width - gutter_width - scrollbar_reserved_width();
             (paragraphs, lines) = shape_lines(reserved_wrap_width, window);
             let content_height = line_height * lines.len().max(1);
             max_scroll_y = (content_height - bounds.size.height).max(px(0.));
         }
 
         let mut selections = Vec::new();
+        let mut line_numbers = Vec::new();
         let mut cursor = None;
         let scroll_y = app.scroll_y.max(px(0.)).min(max_scroll_y);
         for paragraph in &mut paragraphs {
@@ -152,12 +163,43 @@ impl Element for EditorElement {
         for (line_index, line) in lines.iter().enumerate() {
             let y = bounds.top() + line_height * line_index - scroll_y;
             let line_bounds = Bounds::new(
-                point(bounds.left(), y),
-                size(bounds.size.width, line_height),
+                point(text_left, y),
+                size((bounds.size.width - gutter_width).max(px(0.)), line_height),
             );
             let visible_top = line_bounds.top().max(bounds.top());
             let visible_bottom = line_bounds.bottom().min(bounds.bottom());
             let line_is_visible = visible_top < visible_bottom;
+
+            if app.show_line_numbers && line_is_visible && line.visual_index == 0 {
+                let number_text: SharedString = format!(
+                    "{:>width$}",
+                    line.logical_line_number,
+                    width = app.logical_line_count().to_string().len().max(1)
+                )
+                .into();
+                let number_run = TextRun {
+                    len: number_text.len(),
+                    font: style.font(),
+                    color: rgb(theme.muted_text).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                if let Ok(mut shaped) = window.text_system().shape_text(
+                    number_text,
+                    font_size,
+                    &[number_run],
+                    None,
+                    None,
+                ) {
+                    if let Some(line) = shaped.pop() {
+                        line_numbers.push(PrepaintLineNumber {
+                            line,
+                            origin: point(bounds.left() + px(4.), y),
+                        });
+                    }
+                }
+            }
 
             if line_is_visible && !app.selected_range.is_empty() {
                 let start = app.selected_range.start.max(line.start);
@@ -178,8 +220,8 @@ impl Element for EditorElement {
                     }
                     selections.push(fill(
                         Bounds::from_corners(
-                            point(bounds.left() + left, visible_top),
-                            point(bounds.left() + right, visible_bottom),
+                            point(text_left + left, visible_top),
+                            point(text_left + right, visible_bottom),
                         ),
                         rgba(theme.selection),
                     ));
@@ -194,8 +236,8 @@ impl Element for EditorElement {
                 let x = x_for_offset(line, cursor_offset, line_height);
                 cursor = Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + x, visible_top),
-                        point(bounds.left() + x + px(2.), visible_bottom),
+                        point(text_left + x, visible_top),
+                        point(text_left + x + px(2.), visible_bottom),
                     ),
                     rgb(theme.cursor),
                 ));
@@ -204,6 +246,7 @@ impl Element for EditorElement {
 
         EditorPrepaintState {
             paragraphs,
+            line_numbers,
             lines,
             cursor,
             selections,
@@ -238,6 +281,20 @@ impl Element for EditorElement {
 
         for selection in prepaint.selections.drain(..) {
             window.paint_quad(selection);
+        }
+
+        for line_number in &prepaint.line_numbers {
+            line_number
+                .line
+                .paint(
+                    line_number.origin,
+                    line_height,
+                    TextAlign::default(),
+                    Some(bounds),
+                    window,
+                    cx,
+                )
+                .unwrap();
         }
 
         for line in &prepaint.paragraphs {

@@ -134,15 +134,18 @@ impl DraftApp {
             ((local_y / line_height) as usize).min(self.last_lines.len().saturating_sub(1));
 
         let line = &self.last_lines[line_index];
+        let gutter_width = self.line_number_gutter_width();
         let right_padding = if self.max_scroll_y > px(0.)
-            && bounds.size.width > scrollbar_reserved_width() + px(1.)
+            && bounds.size.width > gutter_width + scrollbar_reserved_width() + px(1.)
         {
             scrollbar_reserved_width()
         } else {
             px(0.)
         };
-        let max_x = (bounds.size.width - right_padding).max(px(0.));
-        let x = (position.x - bounds.left()).max(px(0.)).min(max_x);
+        let max_x = (bounds.size.width - gutter_width - right_padding).max(px(0.));
+        let x = (position.x - bounds.left() - gutter_width)
+            .max(px(0.))
+            .min(max_x);
         offset_for_visual_x(line, x, line_height)
     }
 }

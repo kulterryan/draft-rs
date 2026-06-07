@@ -1,0 +1,205 @@
+use gpui::{div, prelude::*, px, rgb, App, MouseButton, MouseDownEvent, Window};
+
+use crate::theme::Theme;
+
+pub(crate) fn toolbar_button(
+    id: &'static str,
+    label: &'static str,
+    theme: Theme,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py(px(2.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.control_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .child(label)
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, listener)
+}
+
+pub(crate) fn settings_dropdown(
+    theme: Theme,
+    dark_mode: bool,
+    show_line_numbers: bool,
+    show_footer_line_number: bool,
+    new_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    open_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    save_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    save_as_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    new_tab_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    close_tab_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    next_tab_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    previous_tab_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    line_numbers_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    footer_line_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    theme_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme_label = if dark_mode { "Light Mode" } else { "Dark Mode" };
+    div()
+        .id("settings-dropdown")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .mx_2()
+        .mt_1()
+        .mb_2()
+        .p_2()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .rounded_sm()
+        .bg(rgb(theme.toolbar_bg))
+        .text_size(px(12.))
+        .child(dropdown_label("File", theme))
+        .child(dropdown_item("menu-new", "New", theme, new_listener))
+        .child(dropdown_item("menu-open", "Open", theme, open_listener))
+        .child(dropdown_item("menu-save", "Save", theme, save_listener))
+        .child(dropdown_item(
+            "menu-save-as",
+            "Save As",
+            theme,
+            save_as_listener,
+        ))
+        .child(dropdown_label("Tabs", theme))
+        .child(dropdown_item(
+            "menu-new-tab",
+            "New Tab",
+            theme,
+            new_tab_listener,
+        ))
+        .child(dropdown_item(
+            "menu-close-tab",
+            "Close Tab",
+            theme,
+            close_tab_listener,
+        ))
+        .child(dropdown_item(
+            "menu-next-tab",
+            "Next Tab",
+            theme,
+            next_tab_listener,
+        ))
+        .child(dropdown_item(
+            "menu-previous-tab",
+            "Previous Tab",
+            theme,
+            previous_tab_listener,
+        ))
+        .child(dropdown_label("View", theme))
+        .child(dropdown_item(
+            "menu-line-numbers",
+            format!(
+                "{} Line Numbers",
+                if show_line_numbers { "Hide" } else { "Show" }
+            ),
+            theme,
+            line_numbers_listener,
+        ))
+        .child(dropdown_item(
+            "menu-footer-line",
+            format!(
+                "{} Footer Line Number",
+                if show_footer_line_number {
+                    "Hide"
+                } else {
+                    "Show"
+                }
+            ),
+            theme,
+            footer_line_listener,
+        ))
+        .child(dropdown_item(
+            "menu-theme",
+            theme_label,
+            theme,
+            theme_listener,
+        ))
+}
+
+fn dropdown_label(label: &'static str, theme: Theme) -> impl IntoElement {
+    div()
+        .mt_1()
+        .text_color(rgb(theme.muted_text))
+        .font_family("Menlo")
+        .text_size(px(11.))
+        .child(label)
+}
+
+fn dropdown_item(
+    id: &'static str,
+    label: impl Into<String>,
+    theme: Theme,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py(px(3.))
+        .rounded_sm()
+        .bg(rgb(theme.control_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .child(label.into())
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, listener)
+}
+
+pub(crate) fn tab_button(
+    idx: usize,
+    title: String,
+    dirty: bool,
+    active: bool,
+    theme: Theme,
+    switch_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    close_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let bg = if active {
+        theme.editor_bg
+    } else {
+        theme.control_bg
+    };
+
+    div()
+        .id(("tab", idx))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if active {
+            theme.cursor
+        } else {
+            theme.control_border
+        }))
+        .bg(rgb(bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, switch_listener)
+        .child(div().max_w(px(180.)).truncate().child(format!(
+            "{}{}",
+            title,
+            if dirty { "*" } else { "" }
+        )))
+        .child(
+            div()
+                .id(("close-tab", idx))
+                .px_1()
+                .rounded_sm()
+                .text_color(rgb(theme.muted_text))
+                .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+                .on_mouse_down(MouseButton::Left, close_listener)
+                .child("x"),
+        )
+}

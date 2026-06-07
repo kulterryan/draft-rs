@@ -2,8 +2,13 @@ mod app_paths;
 mod editor;
 mod storage;
 mod theme;
+mod ui;
+mod view_settings;
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use editor::{DragSelectionMode, EditorElement};
 
@@ -14,6 +19,8 @@ use gpui::{
 };
 use storage::{read_last_path, read_session, write_last_path, write_session, SessionState};
 use theme::{read_theme_dark, write_theme, Theme};
+use ui::{settings_dropdown, tab_button, toolbar_button};
+use view_settings::{read_view_settings, write_view_settings, ViewSettings};
 
 actions!(
     draft,
@@ -26,6 +33,18 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
+        SwitchToTab1,
+        SwitchToTab2,
+        SwitchToTab3,
+        SwitchToTab4,
+        SwitchToTab5,
+        SwitchToTab6,
+        SwitchToTab7,
+        SwitchToTab8,
+        SwitchToTab9,
+        ToggleLineNumbers,
+        ToggleFooterLineNumber,
+        ToggleTheme,
         Enter,
         Backspace,
         Delete,
@@ -90,6 +109,7 @@ struct DraftApp {
     unresolved_session_paths: Vec<UnresolvedSessionPath>,
     pub(crate) dark_mode: bool,
     pub(crate) status: String,
+    pub(crate) status_detail: Option<String>,
     pub(crate) selected_range: Range<usize>,
     pub(crate) selection_reversed: bool,
     pub(crate) marked_range: Option<Range<usize>>,
@@ -105,10 +125,19 @@ struct DraftApp {
     pub(crate) scroll_y: Pixels,
     pub(crate) max_scroll_y: Pixels,
     pub(crate) scrollbar_drag: Option<ScrollbarDragState>,
+    pub(crate) show_line_numbers: bool,
+    pub(crate) show_footer_line_number: bool,
+    settings_menu_open: bool,
+}
+
+struct TooltipView {
+    theme: Theme,
+    text: String,
 }
 
 impl DraftApp {
     fn new(cx: &mut Context<Self>) -> Self {
+        let view_settings = read_view_settings();
         let mut app = Self {
             focus_handle: cx.focus_handle(),
             content: String::new(),
@@ -120,6 +149,7 @@ impl DraftApp {
             unresolved_session_paths: Vec::new(),
             dark_mode: read_theme_dark(),
             status: String::new(),
+            status_detail: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -135,6 +165,9 @@ impl DraftApp {
             scroll_y: px(0.),
             max_scroll_y: px(0.),
             scrollbar_drag: None,
+            show_line_numbers: view_settings.show_line_numbers,
+            show_footer_line_number: view_settings.show_footer_line_number,
+            settings_menu_open: false,
         };
 
         let mut session_error = None;
@@ -192,6 +225,7 @@ impl DraftApp {
 
         if let Some(status) = session_error {
             app.status = status;
+            app.status_detail = None;
         }
 
         app
@@ -234,14 +268,20 @@ impl DraftApp {
     fn session_error_status(failures: &[(PathBuf, String)]) -> String {
         let (path, err) = &failures[0];
         if failures.len() == 1 {
-            format!("Failed to reopen {}: {err}", path.display())
+            format!("Failed to reopen {}: {err}", Self::path_file_name(path))
         } else {
             format!(
                 "Could not reopen {} saved tabs; first: {}: {err}",
                 failures.len(),
-                path.display()
+                Self::path_file_name(path)
             )
         }
+    }
+
+    fn path_file_name(path: &Path) -> String {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
     }
 
     fn snapshot_active(&self) -> DocumentState {
@@ -369,6 +409,7 @@ impl DraftApp {
         self.load_tab_into_active(idx);
         self.path = None;
         self.status = "New untitled note".to_owned();
+        self.status_detail = None;
         self.persist_session();
         cx.notify();
     }
@@ -396,6 +437,7 @@ impl DraftApp {
         }
 
         self.status = "Closed tab".to_owned();
+        self.status_detail = None;
         self.persist_session();
         cx.notify();
     }
@@ -442,7 +484,8 @@ impl DraftApp {
                 self.undo_stack.clear();
                 self.scroll_y = px(0.);
                 self.max_scroll_y = px(0.);
-                self.status = format!("Opened {}", path.display());
+                self.status = format!("Opened {}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
                 self.reset_selection();
                 write_last_path(&path);
                 if self.tabs.is_empty() {
@@ -452,7 +495,8 @@ impl DraftApp {
                 self.persist_session();
             }
             Err(err) => {
-                self.status = format!("Failed to open {}: {err}", path.display());
+                self.status = format!("Failed to open {}: {err}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
             }
         }
     }
@@ -466,10 +510,29 @@ impl DraftApp {
     }
 
     fn save_file_as(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new().save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(self.default_save_file_name())
+            .save_file()
+            .map(Self::with_default_text_extension)
+        {
             self.write_to_path(path);
             cx.notify();
         }
+    }
+
+    fn default_save_file_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.txt".to_owned())
+    }
+
+    fn with_default_text_extension(mut path: PathBuf) -> PathBuf {
+        if path.extension().is_none() {
+            path.set_extension("txt");
+        }
+        path
     }
 
     fn write_to_path(&mut self, path: PathBuf) {
@@ -480,12 +543,14 @@ impl DraftApp {
                     state.dirty = state.content != self.content;
                 }
                 self.dirty = false;
-                self.status = format!("Saved {}", path.display());
+                self.status = format!("Saved {}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
                 write_last_path(&path);
                 self.persist_session();
             }
             Err(err) => {
-                self.status = format!("Failed to save {}: {err}", path.display());
+                self.status = format!("Failed to save {}: {err}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
             }
         }
     }
@@ -494,6 +559,27 @@ impl DraftApp {
         self.dark_mode = !self.dark_mode;
         write_theme(self.dark_mode);
         cx.notify();
+    }
+
+    fn toggle_line_numbers(&mut self, cx: &mut Context<Self>) {
+        self.show_line_numbers = !self.show_line_numbers;
+        self.persist_view_settings();
+        self.last_bounds = None;
+        self.last_lines = Vec::new();
+        cx.notify();
+    }
+
+    fn toggle_footer_line_number(&mut self, cx: &mut Context<Self>) {
+        self.show_footer_line_number = !self.show_footer_line_number;
+        self.persist_view_settings();
+        cx.notify();
+    }
+
+    fn persist_view_settings(&self) {
+        write_view_settings(ViewSettings {
+            show_line_numbers: self.show_line_numbers,
+            show_footer_line_number: self.show_footer_line_number,
+        });
     }
 
     pub(crate) fn theme(&self) -> Theme {
@@ -505,6 +591,38 @@ impl DraftApp {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
+    fn display_file_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
+    fn dirty_suffix(&self) -> &'static str {
+        if self.dirty {
+            "*"
+        } else {
+            ""
+        }
+    }
+
+    fn title_label(&self) -> String {
+        format!("{}{}", self.display_file_name(), self.dirty_suffix())
+    }
+
+    fn window_title(&self) -> String {
+        format!("{} - Draft", self.title_label())
+    }
+
+    pub(crate) fn current_line_number(&self) -> usize {
+        self.content[..self.cursor_offset()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
     }
 
     fn tab_title_and_dirty(&self, idx: usize) -> (String, bool) {
@@ -525,19 +643,19 @@ impl DraftApp {
 }
 
 impl Render for DraftApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
+        window.set_window_title(&self.window_title());
         let dirty_label = if self.dirty {
             "Unsaved changes"
         } else {
             "Saved"
         };
-        let theme_label = if self.dark_mode { "Light" } else { "Dark" };
-        let status_name = format!(
-            "{}{}",
-            self.status_path(),
-            if self.dirty { "*" } else { "" }
-        );
+        let title_label = self.title_label();
+        let full_status_path = self.path.as_ref().map(|_| self.status_path());
+        let status_name = format!("{}{}", self.display_file_name(), self.dirty_suffix());
+        let status_detail = self.status_detail.clone();
+        let footer_line = format!("Line {}", self.current_line_number());
 
         div()
             .flex()
@@ -557,9 +675,21 @@ impl Render for DraftApp {
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab_action))
             .on_action(cx.listener(Self::previous_tab_action))
+            .on_action(cx.listener(Self::switch_to_tab_1_action))
+            .on_action(cx.listener(Self::switch_to_tab_2_action))
+            .on_action(cx.listener(Self::switch_to_tab_3_action))
+            .on_action(cx.listener(Self::switch_to_tab_4_action))
+            .on_action(cx.listener(Self::switch_to_tab_5_action))
+            .on_action(cx.listener(Self::switch_to_tab_6_action))
+            .on_action(cx.listener(Self::switch_to_tab_7_action))
+            .on_action(cx.listener(Self::switch_to_tab_8_action))
+            .on_action(cx.listener(Self::switch_to_tab_9_action))
+            .on_action(cx.listener(Self::toggle_line_numbers_action))
+            .on_action(cx.listener(Self::toggle_footer_line_number_action))
+            .on_action(cx.listener(Self::toggle_theme_action))
             .child(
                 div()
-                    .id("toolbar")
+                    .id("titlebar")
                     .flex()
                     .flex_row()
                     .items_center()
@@ -570,38 +700,40 @@ impl Render for DraftApp {
                     .bg(rgb(theme.toolbar_bg))
                     .text_size(px(12.))
                     .child(toolbar_button(
-                        "new",
-                        "New",
+                        "settings",
+                        "Settings",
                         theme,
-                        cx.listener(Self::new_file_click),
+                        cx.listener(Self::settings_click),
                     ))
-                    .child(toolbar_button(
-                        "open",
-                        "Open",
-                        theme,
-                        cx.listener(Self::open_file_click),
-                    ))
-                    .child(toolbar_button(
-                        "save",
-                        "Save",
-                        theme,
-                        cx.listener(Self::save_file_click),
-                    ))
-                    .child(toolbar_button(
-                        "save-as",
-                        "Save As",
-                        theme,
-                        cx.listener(Self::save_file_as_click),
-                    ))
-                    .child(toolbar_button(
-                        "theme",
-                        theme_label,
-                        theme,
-                        cx.listener(Self::theme_click),
-                    ))
-                    .child(div().flex_grow())
-                    .child(div().text_color(rgb(theme.muted_text)).child(dirty_label)),
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .font_family("Menlo")
+                            .text_size(px(13.))
+                            .text_color(rgb(theme.text))
+                            .child(title_label),
+                    )
+                    .child(div().flex_1()),
             )
+            .children(self.settings_menu_open.then(|| {
+                settings_dropdown(
+                    theme,
+                    self.dark_mode,
+                    self.show_line_numbers,
+                    self.show_footer_line_number,
+                    cx.listener(Self::new_file_click),
+                    cx.listener(Self::open_file_click),
+                    cx.listener(Self::save_file_click),
+                    cx.listener(Self::save_file_as_click),
+                    cx.listener(Self::new_tab_click),
+                    cx.listener(Self::close_active_tab_click),
+                    cx.listener(Self::next_tab_click),
+                    cx.listener(Self::previous_tab_click),
+                    cx.listener(Self::toggle_line_numbers_click),
+                    cx.listener(Self::toggle_footer_line_number_click),
+                    cx.listener(Self::theme_click),
+                )
+            }))
             .child(
                 div()
                     .id("tab-bar")
@@ -699,10 +831,71 @@ impl Render for DraftApp {
                     .text_color(rgb(theme.muted_text))
                     .font_family("Menlo")
                     .text_size(px(11.))
-                    .child(status_name)
+                    .child(if let Some(full_status_path) = full_status_path {
+                        div()
+                            .id("status-path")
+                            .hover(move |style| style.text_color(rgb(theme.text)))
+                            .child(status_name)
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| TooltipView {
+                                    theme,
+                                    text: full_status_path.clone(),
+                                })
+                                .into()
+                            })
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("status-path")
+                            .child(status_name)
+                            .into_any_element()
+                    })
+                    .children(self.show_footer_line_number.then(|| div().child("|")))
+                    .children(
+                        self.show_footer_line_number
+                            .then(|| div().child(footer_line)),
+                    )
                     .child("|")
-                    .child(self.status.clone()),
+                    .child(if let Some(status_detail) = status_detail {
+                        div()
+                            .id("status-message")
+                            .hover(move |style| style.text_color(rgb(theme.text)))
+                            .child(self.status.clone())
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| TooltipView {
+                                    theme,
+                                    text: status_detail.clone(),
+                                })
+                                .into()
+                            })
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("status-message")
+                            .child(self.status.clone())
+                            .into_any_element()
+                    })
+                    .child(div().flex_1())
+                    .child(div().text_color(rgb(theme.muted_text)).child(dirty_label)),
             )
+    }
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+
+        div()
+            .px_2()
+            .py_1()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .rounded_sm()
+            .bg(rgb(theme.control_bg))
+            .text_color(rgb(theme.text))
+            .font_family("Menlo")
+            .text_size(px(11.))
+            .child(self.text.clone())
     }
 }
 
@@ -739,28 +932,135 @@ impl DraftApp {
         self.previous_tab(cx);
     }
 
+    fn switch_to_tab_1_action(&mut self, _: &SwitchToTab1, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(0, cx);
+    }
+
+    fn switch_to_tab_2_action(&mut self, _: &SwitchToTab2, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(1, cx);
+    }
+
+    fn switch_to_tab_3_action(&mut self, _: &SwitchToTab3, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(2, cx);
+    }
+
+    fn switch_to_tab_4_action(&mut self, _: &SwitchToTab4, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(3, cx);
+    }
+
+    fn switch_to_tab_5_action(&mut self, _: &SwitchToTab5, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(4, cx);
+    }
+
+    fn switch_to_tab_6_action(&mut self, _: &SwitchToTab6, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(5, cx);
+    }
+
+    fn switch_to_tab_7_action(&mut self, _: &SwitchToTab7, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(6, cx);
+    }
+
+    fn switch_to_tab_8_action(&mut self, _: &SwitchToTab8, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(7, cx);
+    }
+
+    fn switch_to_tab_9_action(&mut self, _: &SwitchToTab9, _: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(8, cx);
+    }
+
+    fn toggle_line_numbers_action(
+        &mut self,
+        _: &ToggleLineNumbers,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_line_numbers(cx);
+    }
+
+    fn toggle_footer_line_number_action(
+        &mut self,
+        _: &ToggleFooterLineNumber,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_footer_line_number(cx);
+    }
+
+    fn toggle_theme_action(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(cx);
+    }
+
     fn new_file_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.new_file(cx);
     }
 
     fn open_file_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.open_file(cx);
     }
 
     fn save_file_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.save_file(cx);
     }
 
     fn save_file_as_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.save_file_as(cx);
     }
 
     fn new_tab_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.new_tab(cx);
     }
 
+    fn close_active_tab_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_menu_open = false;
+        self.close_tab(self.active_tab, cx);
+    }
+
+    fn next_tab_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
+        self.next_tab(cx);
+    }
+
+    fn previous_tab_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
+        self.previous_tab(cx);
+    }
+
+    fn toggle_line_numbers_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_line_numbers(cx);
+    }
+
+    fn toggle_footer_line_number_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_footer_line_number(cx);
+    }
+
     fn theme_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = false;
         self.toggle_theme(cx);
+    }
+
+    fn settings_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu_open = !self.settings_menu_open;
+        cx.notify();
     }
 }
 
@@ -768,81 +1068,6 @@ impl Focusable for DraftApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
-}
-
-fn toolbar_button(
-    id: &'static str,
-    label: &'static str,
-    theme: Theme,
-    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px_2()
-        .py(px(2.))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control_bg))
-        .text_color(rgb(theme.text))
-        .font_family("Menlo")
-        .text_size(px(12.))
-        .child(label)
-        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
-        .on_mouse_down(MouseButton::Left, listener)
-}
-
-fn tab_button(
-    idx: usize,
-    title: String,
-    dirty: bool,
-    active: bool,
-    theme: Theme,
-    switch_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    close_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let bg = if active {
-        theme.editor_bg
-    } else {
-        theme.control_bg
-    };
-
-    div()
-        .id(("tab", idx))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py(px(2.))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(if active {
-            theme.cursor
-        } else {
-            theme.control_border
-        }))
-        .bg(rgb(bg))
-        .text_color(rgb(theme.text))
-        .font_family("Menlo")
-        .text_size(px(12.))
-        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
-        .on_mouse_down(MouseButton::Left, switch_listener)
-        .child(div().max_w(px(180.)).truncate().child(format!(
-            "{}{}",
-            title,
-            if dirty { "*" } else { "" }
-        )))
-        .child(
-            div()
-                .id(("close-tab", idx))
-                .px_1()
-                .rounded_sm()
-                .text_color(rgb(theme.muted_text))
-                .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
-                .on_mouse_down(MouseButton::Left, close_listener)
-                .child("x"),
-        )
 }
 
 fn main() {
@@ -853,6 +1078,15 @@ fn main() {
             KeyBinding::new("cmd-w", CloseTab, None),
             KeyBinding::new("cmd-shift-]", NextTab, None),
             KeyBinding::new("cmd-shift-[", PreviousTab, None),
+            KeyBinding::new("cmd-1", SwitchToTab1, None),
+            KeyBinding::new("cmd-2", SwitchToTab2, None),
+            KeyBinding::new("cmd-3", SwitchToTab3, None),
+            KeyBinding::new("cmd-4", SwitchToTab4, None),
+            KeyBinding::new("cmd-5", SwitchToTab5, None),
+            KeyBinding::new("cmd-6", SwitchToTab6, None),
+            KeyBinding::new("cmd-7", SwitchToTab7, None),
+            KeyBinding::new("cmd-8", SwitchToTab8, None),
+            KeyBinding::new("cmd-9", SwitchToTab9, None),
             KeyBinding::new("cmd-o", OpenFile, None),
             KeyBinding::new("cmd-s", SaveFile, None),
             KeyBinding::new("cmd-shift-s", SaveFileAs, None),
@@ -872,8 +1106,8 @@ fn main() {
             KeyBinding::new("cmd-c", Copy, None),
             KeyBinding::new("cmd-x", Cut, None),
             KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("cmd-q", Quit, None),
         ]);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {
@@ -896,6 +1130,14 @@ fn main() {
                 items: vec![
                     MenuItem::action("Next Tab", NextTab),
                     MenuItem::action("Previous Tab", PreviousTab),
+                ],
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
+                    MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
+                    MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
                 ],
             },
             Menu {

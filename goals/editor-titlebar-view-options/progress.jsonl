@@ -1,0 +1,1 @@
+{"type": "goal_package_created", "timestamp": "2026-06-07T13:33:25+00:00", "title": "Editor Titlebar and View Options", "objective": "Implement the requested editor titlebar, tab switching, save extension, line-number, and footer line features in the GPUI app.", "evidence": "Initial scaffold created; critical documents still require Plannotator gate approval."}

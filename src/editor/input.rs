@@ -122,11 +122,15 @@ impl EntityInputHandler for DraftApp {
         let end = range.end.min(line.end).max(line.start);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + x_for_offset(line, range.start, line_height),
+                bounds.left()
+                    + self.line_number_gutter_width()
+                    + x_for_offset(line, range.start, line_height),
                 y,
             ),
             point(
-                bounds.left() + x_for_offset(line, end, line_height),
+                bounds.left()
+                    + self.line_number_gutter_width()
+                    + x_for_offset(line, end, line_height),
                 y + line_height,
             ),
         ))
