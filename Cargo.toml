@@ -7,3 +7,6 @@ edition = "2021"
 gpui = "0.2.2"
 rfd = "0.15"
 unicode-segmentation = "1"
+
+[patch.crates-io]
+block = { path = "vendor/block-0.1.6" }
