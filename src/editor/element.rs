@@ -1,0 +1,279 @@
+use super::*;
+
+struct PrepaintParagraph {
+    line: WrappedLine,
+    origin: Point<Pixels>,
+}
+
+pub(crate) struct EditorPrepaintState {
+    paragraphs: Vec<PrepaintParagraph>,
+    lines: Vec<LineLayoutCache>,
+    cursor: Option<PaintQuad>,
+    selections: Vec<PaintQuad>,
+    scrollbar_track: Option<PaintQuad>,
+    scrollbar_thumb: Option<PaintQuad>,
+    scroll_y: Pixels,
+    max_scroll_y: Pixels,
+}
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = EditorPrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let app = self.app.read(cx);
+        let theme = app.theme();
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = app.line_height();
+        let text_color = style.color;
+        let shape_lines = |wrap_width: Pixels, window: &mut Window| {
+            let mut paragraphs = Vec::new();
+            let mut lines = Vec::new();
+            let mut visual_line_index = 0;
+
+            for range in line_ranges(&app.content) {
+                let line_text: SharedString = app.content[range.clone()].to_string().into();
+                let base_run = TextRun {
+                    len: line_text.len(),
+                    font: style.font(),
+                    color: text_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs = marked_runs(&base_run, &app.marked_range, &range);
+                let wrapped_lines = match window.text_system().shape_text(
+                    line_text,
+                    font_size,
+                    &runs,
+                    Some(wrap_width),
+                    None,
+                ) {
+                    Ok(wrapped_lines) => wrapped_lines,
+                    Err(error) => {
+                        eprintln!("failed to shape editor text: {error}");
+                        lines.push(LineLayoutCache {
+                            start: range.start,
+                            end: range.end,
+                            line_start: range.start,
+                            line_end: range.end,
+                            visual_index: 0,
+                            line: WrappedLine::default(),
+                        });
+                        visual_line_index += 1;
+                        continue;
+                    }
+                };
+
+                for wrapped in wrapped_lines {
+                    let paragraph_origin = point(
+                        bounds.left(),
+                        bounds.top() + line_height * visual_line_index,
+                    );
+                    for (visual_index, visual_range) in
+                        visual_ranges(&wrapped, range.start).into_iter().enumerate()
+                    {
+                        lines.push(LineLayoutCache {
+                            start: visual_range.start,
+                            end: visual_range.end,
+                            line_start: range.start,
+                            line_end: range.end,
+                            visual_index,
+                            line: wrapped.clone(),
+                        });
+                        visual_line_index += 1;
+                    }
+                    paragraphs.push(PrepaintParagraph {
+                        line: wrapped,
+                        origin: paragraph_origin,
+                    });
+                }
+            }
+
+            (paragraphs, lines)
+        };
+
+        let full_wrap_width = bounds.size.width.max(px(1.));
+        let (mut paragraphs, mut lines) = shape_lines(full_wrap_width, window);
+        let content_height = line_height * lines.len().max(1);
+        let mut max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        if max_scroll_y > px(0.) && bounds.size.width > scrollbar_reserved_width() + px(1.) {
+            let reserved_wrap_width = bounds.size.width - scrollbar_reserved_width();
+            (paragraphs, lines) = shape_lines(reserved_wrap_width, window);
+            let content_height = line_height * lines.len().max(1);
+            max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        }
+
+        let mut selections = Vec::new();
+        let mut cursor = None;
+        let scroll_y = app.scroll_y.max(px(0.)).min(max_scroll_y);
+        for paragraph in &mut paragraphs {
+            paragraph.origin.y -= scroll_y;
+        }
+
+        for (line_index, line) in lines.iter().enumerate() {
+            let y = bounds.top() + line_height * line_index - scroll_y;
+            let line_bounds = Bounds::new(
+                point(bounds.left(), y),
+                size(bounds.size.width, line_height),
+            );
+            let visible_top = line_bounds.top().max(bounds.top());
+            let visible_bottom = line_bounds.bottom().min(bounds.bottom());
+            let line_is_visible = visible_top < visible_bottom;
+
+            if line_is_visible && !app.selected_range.is_empty() {
+                let start = app.selected_range.start.max(line.start);
+                let end = app.selected_range.end.min(line.end);
+                let includes_newline = line.end == line.line_end
+                    && selection_includes_newline(
+                        &app.selected_range,
+                        &(line.line_start..line.line_end),
+                    );
+                if start < end || includes_newline {
+                    let left = x_for_offset(line, start, line_height);
+                    let mut right =
+                        x_for_offset(line, if end > start { end } else { line.end }, line_height);
+                    if includes_newline {
+                        right += px(6.);
+                    } else {
+                        right = right.max(left + px(6.));
+                    }
+                    selections.push(fill(
+                        Bounds::from_corners(
+                            point(bounds.left() + left, visible_top),
+                            point(bounds.left() + right, visible_bottom),
+                        ),
+                        rgba(theme.selection),
+                    ));
+                }
+            }
+
+            let cursor_offset = app.cursor_offset();
+            if line_is_visible
+                && cursor.is_none()
+                && line_index == visual_index_for_offset(&lines, cursor_offset)
+            {
+                let x = x_for_offset(line, cursor_offset, line_height);
+                cursor = Some(fill(
+                    Bounds::from_corners(
+                        point(bounds.left() + x, visible_top),
+                        point(bounds.left() + x + px(2.), visible_bottom),
+                    ),
+                    rgb(theme.cursor),
+                ));
+            }
+        }
+
+        EditorPrepaintState {
+            paragraphs,
+            lines,
+            cursor,
+            selections,
+            scrollbar_track: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+                .map(|geometry| fill(geometry.track, rgb(theme.control_bg))),
+            scrollbar_thumb: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+                .map(|geometry| fill(geometry.thumb, rgb(theme.control_border))),
+            scroll_y,
+            max_scroll_y,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (focus_handle, line_height) = {
+            let app = self.app.read(cx);
+            (app.focus_handle.clone(), app.line_height())
+        };
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.app.clone()),
+            cx,
+        );
+
+        for selection in prepaint.selections.drain(..) {
+            window.paint_quad(selection);
+        }
+
+        for line in &prepaint.paragraphs {
+            line.line
+                .paint(
+                    line.origin,
+                    line_height,
+                    TextAlign::default(),
+                    Some(bounds),
+                    window,
+                    cx,
+                )
+                .unwrap();
+        }
+
+        if focus_handle.is_focused(window) {
+            if let Some(cursor) = prepaint.cursor.take() {
+                window.paint_quad(cursor);
+            }
+        }
+
+        if let Some(track) = prepaint.scrollbar_track.take() {
+            window.paint_quad(track);
+        }
+        if let Some(thumb) = prepaint.scrollbar_thumb.take() {
+            window.paint_quad(thumb);
+        }
+
+        let cache = prepaint.lines.clone();
+        let scroll_y = prepaint.scroll_y;
+        let max_scroll_y = prepaint.max_scroll_y;
+        self.app.update(cx, |app, _cx| {
+            app.last_bounds = Some(bounds);
+            app.last_lines = cache;
+            app.scroll_y = scroll_y;
+            app.max_scroll_y = max_scroll_y;
+        });
+    }
+}
