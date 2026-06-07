@@ -1,5 +1,5 @@
 [package]
-name = "draft"
+name = "Draft"
 version = "0.1.0"
 edition = "2021"
 
@@ -7,6 +7,15 @@ edition = "2021"
 gpui = "0.2.2"
 rfd = "0.15"
 unicode-segmentation = "1"
+
+[package.metadata.bundle]
+name = "Draft"
+identifier = "com.kulterryan.draft"
+icon = ["assets/logo.icns"]
+version = "0.1.0"
+copyright = "Copyright (c) 2026 Ryan Kulter"
+category = "public.app-category.productivity"
+short_description = "A minimal macOS text editor"
 
 [patch.crates-io]
 block = { path = "vendor/block-0.1.6" }
