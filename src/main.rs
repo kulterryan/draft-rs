@@ -681,9 +681,20 @@ impl DraftApp {
         (title, dirty)
     }
 
-    fn tab_button_width(&self) -> Pixels {
+    fn tab_layout_widths(&self, viewport_width: Pixels) -> (Pixels, Pixels) {
         let tab_count = self.tabs.len().max(1) as f32;
-        px((760. / tab_count).clamp(72., 180.))
+        let tab_bar_padding = 16.;
+        let tab_gap = 4.;
+        let new_tab_button_width = 32.;
+        let fixed_width = tab_bar_padding + new_tab_button_width + tab_gap;
+        let available_tab_strip_width = (f32::from(viewport_width) - fixed_width).max(0.);
+        let inner_gaps_width = tab_gap * (tab_count - 1.).max(0.);
+        let tab_width_budget = (available_tab_strip_width - inner_gaps_width).max(0.);
+        let tab_width = (tab_width_budget / tab_count).clamp(72., 180.);
+        let tab_content_width = tab_width * tab_count + inner_gaps_width;
+        let tab_strip_width = tab_content_width.min(available_tab_strip_width);
+
+        (px(tab_width), px(tab_strip_width))
     }
 }
 
@@ -701,6 +712,8 @@ impl Render for DraftApp {
         let status_name = format!("{}{}", self.display_file_name(), self.dirty_suffix());
         let status_detail = self.status_detail.clone();
         let footer_line = format!("Line {}", self.current_line_number());
+        let (tab_button_width, tabs_strip_width) =
+            self.tab_layout_widths(window.viewport_size().width);
 
         div()
             .flex()
@@ -773,26 +786,40 @@ impl Render for DraftApp {
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.toolbar_bg))
                     .text_size(px(12.))
-                    .children((0..self.tabs.len()).map(|i| {
-                        let (title, dirty) = self.tab_title_and_dirty(i);
-                        let shortcut = (i < 9).then(|| format!("Cmd+{}", i + 1));
-                        tab_button(
-                            i,
-                            title,
-                            dirty,
-                            i == self.active_tab,
-                            shortcut,
-                            self.tab_button_width(),
-                            theme,
-                            cx.listener(move |app, _: &MouseDownEvent, _, cx| {
-                                app.switch_tab(i, cx);
-                            }),
-                            cx.listener(move |app, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                app.close_tab(i, cx);
-                            }),
-                        )
-                    }))
+                    .child(
+                        div()
+                            .id("tabs-strip")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .flex_nowrap()
+                            .flex_none()
+                            .w(tabs_strip_width)
+                            .min_w(px(0.))
+                            .overflow_x_scroll()
+                            .overflow_y_hidden()
+                            .children((0..self.tabs.len()).map(|i| {
+                                let (title, dirty) = self.tab_title_and_dirty(i);
+                                let shortcut = (i < 9).then(|| format!("{}", i + 1));
+                                tab_button(
+                                    i,
+                                    title,
+                                    dirty,
+                                    i == self.active_tab,
+                                    shortcut,
+                                    tab_button_width,
+                                    theme,
+                                    cx.listener(move |app, _: &MouseDownEvent, _, cx| {
+                                        app.switch_tab(i, cx);
+                                    }),
+                                    cx.listener(move |app, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        app.close_tab(i, cx);
+                                    }),
+                                )
+                            })),
+                    )
                     .child(toolbar_button(
                         "new-tab",
                         "",

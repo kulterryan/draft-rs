@@ -4,7 +4,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 
 ## Features
 
-- Multi-tab editing with tab switching, close controls, compact tab sizing, and visible `Cmd+1` ... `Cmd+9` tab shortcuts
+- Multi-tab editing with tab switching, close controls, and a responsive tab bar: tab widths shrink proportionally to the available space (clamped between 72 px and 180 px) and the strip scrolls horizontally when many tabs are open; each tab badge shows the Command key icon followed by the tab number (1–9)
 - New, Open, Save, and Save As file operations with native dialogs via `rfd`; untitled saves default to `.txt`
 - Custom titlebar with the active file name centered and common actions in a Settings dropdown
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
