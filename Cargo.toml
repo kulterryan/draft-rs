@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "0.34.3", features = ["persistence"] }
+gpui = "0.2.2"
 rfd = "0.15"
+unicode-segmentation = "1"
