@@ -37,6 +37,7 @@ actions!(
         SelectLeft,
         SelectRight,
         SelectAll,
+        Undo,
         Paste,
         Copy,
         Cut,
@@ -48,6 +49,7 @@ struct DocumentState {
     content: String,
     path: Option<PathBuf>,
     dirty: bool,
+    undo_stack: Vec<UndoState>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -56,11 +58,22 @@ struct DocumentState {
     max_scroll_y: Pixels,
 }
 
+#[derive(Clone)]
+pub(crate) struct UndoState {
+    pub(crate) content: String,
+    pub(crate) dirty: bool,
+    pub(crate) selected_range: Range<usize>,
+    pub(crate) selection_reversed: bool,
+    pub(crate) marked_range: Option<Range<usize>>,
+    pub(crate) preferred_x: Option<Pixels>,
+}
+
 struct DraftApp {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) content: String,
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
+    pub(crate) undo_stack: Vec<UndoState>,
     tabs: Vec<DocumentState>,
     active_tab: usize,
     pub(crate) dark_mode: bool,
@@ -83,6 +96,7 @@ impl DraftApp {
             content: String::new(),
             path: None,
             dirty: false,
+            undo_stack: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
             dark_mode: read_theme_dark(),
@@ -116,6 +130,7 @@ impl DraftApp {
             content: String::new(),
             path: None,
             dirty: false,
+            undo_stack: Vec::new(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -130,6 +145,7 @@ impl DraftApp {
             content: self.content.clone(),
             path: self.path.clone(),
             dirty: self.dirty,
+            undo_stack: self.undo_stack.clone(),
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
             marked_range: self.marked_range.clone(),
@@ -150,6 +166,7 @@ impl DraftApp {
         self.content = tab.content.clone();
         self.path = tab.path.clone();
         self.dirty = tab.dirty;
+        self.undo_stack = tab.undo_stack.clone();
         self.selected_range = tab.selected_range.clone();
         self.selection_reversed = tab.selection_reversed;
         self.marked_range = tab.marked_range.clone();
@@ -247,6 +264,7 @@ impl DraftApp {
                 self.content = text;
                 self.path = Some(path.clone());
                 self.dirty = false;
+                self.undo_stack.clear();
                 self.scroll_y = px(0.);
                 self.max_scroll_y = px(0.);
                 self.status = format!("Opened {}", path.display());
@@ -278,6 +296,9 @@ impl DraftApp {
         match std::fs::write(&path, &self.content) {
             Ok(()) => {
                 self.path = Some(path.clone());
+                for state in &mut self.undo_stack {
+                    state.dirty = state.content != self.content;
+                }
                 self.dirty = false;
                 self.status = format!("Saved {}", path.display());
                 write_last_path(&path);
@@ -459,6 +480,7 @@ impl Render for DraftApp {
                             .font_family("Menlo")
                             .text_size(px(15.))
                             .line_height(self.line_height())
+                            .on_action(cx.listener(Self::undo))
                             .on_action(cx.listener(Self::insert_newline))
                             .on_action(cx.listener(Self::backspace))
                             .on_action(cx.listener(Self::delete))
@@ -668,6 +690,7 @@ fn main() {
             KeyBinding::new("cmd-v", Paste, None),
             KeyBinding::new("cmd-c", Copy, None),
             KeyBinding::new("cmd-x", Cut, None),
+            KeyBinding::new("cmd-z", Undo, None),
         ]);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -697,6 +720,7 @@ fn main() {
             Menu {
                 name: "Edit".into(),
                 items: vec![
+                    MenuItem::os_action("Undo", Undo, OsAction::Undo),
                     MenuItem::os_action("Cut", Cut, OsAction::Cut),
                     MenuItem::os_action("Copy", Copy, OsAction::Copy),
                     MenuItem::os_action("Paste", Paste, OsAction::Paste),

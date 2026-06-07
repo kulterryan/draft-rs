@@ -3,14 +3,14 @@ use std::ops::Range;
 use gpui::{
     fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
     Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
-    ScrollWheelEvent, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Backspace, Copy, Cut, Delete, Down, End, Enter, Home, Left, DraftApp, Paste, Right, SelectAll,
-    SelectLeft, SelectRight, Up,
+    Backspace, Copy, Cut, Delete, Down, DraftApp, End, Enter, Home, Left, Paste, Right, SelectAll,
+    SelectLeft, SelectRight, Undo, UndoState, Up,
 };
 
 #[derive(Clone)]
@@ -57,6 +57,38 @@ impl DraftApp {
 
     fn replace_selection(&mut self, new_text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text_in_range(None, new_text, window, cx);
+    }
+
+    fn undo_snapshot(&self) -> UndoState {
+        UndoState {
+            content: self.content.clone(),
+            dirty: self.dirty,
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+            marked_range: self.marked_range.clone(),
+            preferred_x: self.preferred_x,
+        }
+    }
+
+    fn push_undo_for_replacement(&mut self, range: &Range<usize>, new_text: &str) {
+        if self.content.get(range.clone()) != Some(new_text) {
+            self.undo_stack.push(self.undo_snapshot());
+        }
+    }
+
+    pub(crate) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.undo_stack.pop() else {
+            return;
+        };
+
+        self.content = state.content;
+        self.dirty = state.dirty;
+        self.selected_range = state.selected_range;
+        self.selection_reversed = state.selection_reversed;
+        self.marked_range = state.marked_range;
+        self.preferred_x = state.preferred_x;
+        self.ensure_cursor_visible();
+        cx.notify();
     }
 
     pub(crate) fn insert_newline(
@@ -196,9 +228,7 @@ impl DraftApp {
         cx: &mut Context<Self>,
     ) {
         let delta_y = event.delta.pixel_delta(self.line_height()).y;
-        let scroll_y = (self.scroll_y - delta_y)
-            .max(px(0.))
-            .min(self.max_scroll_y);
+        let scroll_y = (self.scroll_y - delta_y).max(px(0.)).min(self.max_scroll_y);
         if scroll_y != self.scroll_y {
             self.scroll_y = scroll_y;
             cx.notify();
@@ -318,8 +348,8 @@ impl DraftApp {
             .max(px(0.))
             .min(bounds.size.height)
             + self.scroll_y;
-        let line_index = ((local_y / line_height) as usize)
-            .min(self.last_lines.len().saturating_sub(1));
+        let line_index =
+            ((local_y / line_height) as usize).min(self.last_lines.len().saturating_sub(1));
 
         let line = &self.last_lines[line_index];
         let x = (position.x - bounds.left()).max(px(0.));
@@ -444,6 +474,17 @@ impl EntityInputHandler for DraftApp {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        let replacement_selection = range.start + new_text.len()..range.start + new_text.len();
+        if self.content.get(range.clone()) == Some(new_text)
+            && self.selected_range == replacement_selection
+            && !self.selection_reversed
+            && self.marked_range.is_none()
+            && self.preferred_x.is_none()
+        {
+            return;
+        }
+
+        self.push_undo_for_replacement(&range, new_text);
         self.content =
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
@@ -469,6 +510,7 @@ impl EntityInputHandler for DraftApp {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.push_undo_for_replacement(&range, new_text);
         self.content =
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
         if !new_text.is_empty() {
