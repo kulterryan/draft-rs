@@ -8,8 +8,8 @@ use editor::EditorElement;
 
 use gpui::{
     actions, div, prelude::*, px, rgb, size, App, Application, Bounds, Context, CursorStyle,
-    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, Render,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
+    Pixels, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use storage::{read_last_path, write_last_path};
 use theme::{read_theme_dark, write_theme, Theme};
@@ -389,6 +389,30 @@ fn main() {
         ]);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu {
+                name: "Better Notes".into(),
+                items: vec![MenuItem::action("Quit Better Notes", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("New", NewFile),
+                    MenuItem::action("Open...", OpenFile),
+                    MenuItem::action("Save", SaveFile),
+                    MenuItem::action("Save As...", SaveFileAs),
+                ],
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                    MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                    MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                    MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                ],
+            },
+        ]);
 
         let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
         let window = cx
