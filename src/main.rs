@@ -52,6 +52,8 @@ struct DocumentState {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     preferred_x: Option<Pixels>,
+    scroll_y: Pixels,
+    max_scroll_y: Pixels,
 }
 
 struct NotesApp {
@@ -70,6 +72,8 @@ struct NotesApp {
     pub(crate) last_lines: Vec<editor::LineLayoutCache>,
     pub(crate) is_selecting: bool,
     pub(crate) preferred_x: Option<Pixels>,
+    pub(crate) scroll_y: Pixels,
+    pub(crate) max_scroll_y: Pixels,
 }
 
 impl NotesApp {
@@ -90,6 +94,8 @@ impl NotesApp {
             last_lines: Vec::new(),
             is_selecting: false,
             preferred_x: None,
+            scroll_y: px(0.),
+            max_scroll_y: px(0.),
         };
 
         if let Some(path) = read_last_path().filter(|path| path.exists()) {
@@ -114,6 +120,8 @@ impl NotesApp {
             selection_reversed: false,
             marked_range: None,
             preferred_x: None,
+            scroll_y: px(0.),
+            max_scroll_y: px(0.),
         }
     }
 
@@ -126,6 +134,8 @@ impl NotesApp {
             selection_reversed: self.selection_reversed,
             marked_range: self.marked_range.clone(),
             preferred_x: self.preferred_x,
+            scroll_y: self.scroll_y,
+            max_scroll_y: self.max_scroll_y,
         }
     }
 
@@ -144,6 +154,8 @@ impl NotesApp {
         self.selection_reversed = tab.selection_reversed;
         self.marked_range = tab.marked_range.clone();
         self.preferred_x = tab.preferred_x;
+        self.scroll_y = tab.scroll_y;
+        self.max_scroll_y = tab.max_scroll_y;
         self.active_tab = idx;
         self.last_bounds = None;
         self.last_lines = Vec::new();
@@ -235,6 +247,8 @@ impl NotesApp {
                 self.content = text;
                 self.path = Some(path.clone());
                 self.dirty = false;
+                self.scroll_y = px(0.);
+                self.max_scroll_y = px(0.);
                 self.status = format!("Opened {}", path.display());
                 self.reset_selection();
                 write_last_path(&path);
@@ -437,6 +451,7 @@ impl Render for NotesApp {
                             .border_color(rgb(theme.border))
                             .rounded_sm()
                             .bg(rgb(theme.editor_bg))
+                            .overflow_hidden()
                             .text_color(rgb(theme.text))
                             .cursor(CursorStyle::IBeam)
                             .track_focus(&self.focus_handle(cx))
@@ -463,6 +478,7 @@ impl Render for NotesApp {
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
                             .on_mouse_move(cx.listener(Self::on_mouse_move))
+                            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
                             .child(EditorElement::new(cx.entity())),
                     ),
             )

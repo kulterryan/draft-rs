@@ -4,7 +4,7 @@ use gpui::{
     fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
     Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId, LayoutId,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    ScrollWheelEvent, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -43,6 +43,8 @@ pub(crate) struct EditorPrepaintState {
     lines: Vec<LineLayoutCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    scroll_y: Pixels,
+    max_scroll_y: Pixels,
 }
 
 impl NotesApp {
@@ -187,11 +189,28 @@ impl NotesApp {
         }
     }
 
+    pub(crate) fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta_y = event.delta.pixel_delta(self.line_height()).y;
+        let scroll_y = (self.scroll_y - delta_y)
+            .max(px(0.))
+            .min(self.max_scroll_y);
+        if scroll_y != self.scroll_y {
+            self.scroll_y = scroll_y;
+            cx.notify();
+        }
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = self.clamp_to_boundary(offset);
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.preferred_x = None;
+        self.ensure_cursor_visible();
         cx.notify();
     }
 
@@ -207,7 +226,27 @@ impl NotesApp {
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
         self.preferred_x = None;
+        self.ensure_cursor_visible();
         cx.notify();
+    }
+
+    fn ensure_cursor_visible(&mut self) {
+        let (Some(bounds), false) = (self.last_bounds.as_ref(), self.last_lines.is_empty()) else {
+            return;
+        };
+
+        let line_height = self.line_height();
+        let line_index = self.line_index_for_offset(self.cursor_offset());
+        let line_top = line_height * line_index;
+        let line_bottom = line_top + line_height;
+        let viewport_bottom = self.scroll_y + bounds.size.height;
+
+        if line_top < self.scroll_y {
+            self.scroll_y = line_top.max(px(0.));
+        } else if line_bottom > viewport_bottom {
+            self.scroll_y = (line_bottom - bounds.size.height).max(px(0.));
+        }
+        self.scroll_y = self.scroll_y.min(self.max_scroll_y);
     }
 
     fn move_vertical(&mut self, direction: isize, selecting: bool, cx: &mut Context<Self>) {
@@ -275,14 +314,12 @@ impl NotesApp {
         };
 
         let line_height = self.line_height();
-        let line_index = if position.y <= bounds.top() {
-            0
-        } else if position.y >= bounds.bottom() {
-            self.last_lines.len().saturating_sub(1)
-        } else {
-            (((position.y - bounds.top()) / line_height) as usize)
-                .min(self.last_lines.len().saturating_sub(1))
-        };
+        let local_y = (position.y - bounds.top())
+            .max(px(0.))
+            .min(bounds.size.height)
+            + self.scroll_y;
+        let line_index = ((local_y / line_height) as usize)
+            .min(self.last_lines.len().saturating_sub(1));
 
         let line = &self.last_lines[line_index];
         let x = (position.x - bounds.left()).max(px(0.));
@@ -414,6 +451,7 @@ impl EntityInputHandler for NotesApp {
         self.marked_range.take();
         self.dirty = true;
         self.preferred_x = None;
+        self.ensure_cursor_visible();
         cx.notify();
     }
 
@@ -445,6 +483,7 @@ impl EntityInputHandler for NotesApp {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.dirty = true;
         self.preferred_x = None;
+        self.ensure_cursor_visible();
         cx.notify();
     }
 
@@ -459,7 +498,7 @@ impl EntityInputHandler for NotesApp {
         let line_index = self.line_index_for_offset(range.start);
         let line = self.last_lines.get(line_index)?;
         let line_height = self.line_height();
-        let y = bounds.top() + line_height * line_index;
+        let y = bounds.top() + line_height * line_index - self.scroll_y;
         let end = range.end.min(line.end).max(line.start);
         Some(Bounds::from_corners(
             point(
@@ -601,14 +640,24 @@ impl Element for EditorElement {
             }
         }
 
+        let content_height = line_height * lines.len().max(1);
+        let max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        let scroll_y = app.scroll_y.max(px(0.)).min(max_scroll_y);
+        for paragraph in &mut paragraphs {
+            paragraph.origin.y -= scroll_y;
+        }
+
         for (line_index, line) in lines.iter().enumerate() {
-            let y = bounds.top() + line_height * line_index;
+            let y = bounds.top() + line_height * line_index - scroll_y;
             let line_bounds = Bounds::new(
                 point(bounds.left(), y),
                 size(bounds.size.width, line_height),
             );
+            let visible_top = line_bounds.top().max(bounds.top());
+            let visible_bottom = line_bounds.bottom().min(bounds.bottom());
+            let line_is_visible = visible_top < visible_bottom;
 
-            if !app.selected_range.is_empty() {
+            if line_is_visible && !app.selected_range.is_empty() {
                 let start = app.selected_range.start.max(line.start);
                 let end = app.selected_range.end.min(line.end);
                 let includes_newline = line.end == line.line_end
@@ -627,8 +676,8 @@ impl Element for EditorElement {
                     }
                     selections.push(fill(
                         Bounds::from_corners(
-                            point(bounds.left() + left, line_bounds.top()),
-                            point(bounds.left() + right, line_bounds.bottom()),
+                            point(bounds.left() + left, visible_top),
+                            point(bounds.left() + right, visible_bottom),
                         ),
                         rgba(theme.selection),
                     ));
@@ -636,10 +685,16 @@ impl Element for EditorElement {
             }
 
             let cursor_offset = app.cursor_offset();
-            if cursor.is_none() && line_index == visual_index_for_offset(&lines, cursor_offset) {
+            if line_is_visible
+                && cursor.is_none()
+                && line_index == visual_index_for_offset(&lines, cursor_offset)
+            {
                 let x = x_for_offset(line, cursor_offset, line_height);
                 cursor = Some(fill(
-                    Bounds::new(point(bounds.left() + x, y), size(px(2.), line_height)),
+                    Bounds::from_corners(
+                        point(bounds.left() + x, visible_top),
+                        point(bounds.left() + x + px(2.), visible_bottom),
+                    ),
                     rgb(theme.cursor),
                 ));
             }
@@ -650,6 +705,8 @@ impl Element for EditorElement {
             lines,
             cursor,
             selections,
+            scroll_y,
+            max_scroll_y,
         }
     }
 
@@ -697,9 +754,13 @@ impl Element for EditorElement {
         }
 
         let cache = prepaint.lines.clone();
+        let scroll_y = prepaint.scroll_y;
+        let max_scroll_y = prepaint.max_scroll_y;
         self.app.update(cx, |app, _cx| {
             app.last_bounds = Some(bounds);
             app.last_lines = cache;
+            app.scroll_y = scroll_y;
+            app.max_scroll_y = max_scroll_y;
         });
     }
 }
