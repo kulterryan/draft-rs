@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, App, MouseButton, MouseDownEvent, Window};
+use gpui::{div, prelude::*, px, rgb, rgba, svg, AnyElement, App, MouseButton, MouseDownEvent, Window};
 
 use crate::theme::Theme;
 
@@ -22,8 +22,8 @@ pub(crate) fn titlebar(
                 .pl_20()
                 .pr_2()
                 .border_b_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.toolbar_bg))
+                .border_color(rgba(theme.glass_border))
+                .bg(rgba(theme.toolbar_glass_bg))
                 .text_size(px(12.))
                 .child(div().flex_1())
                 .child(
