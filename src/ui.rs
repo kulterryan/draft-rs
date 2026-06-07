@@ -1,15 +1,20 @@
-use gpui::{div, prelude::*, px, rgb, App, MouseButton, MouseDownEvent, Pixels, Window};
+use gpui::{div, prelude::*, px, rgb, svg, App, MouseButton, MouseDownEvent, Pixels, Window};
 
 use crate::theme::Theme;
 
 pub(crate) fn toolbar_button(
     id: &'static str,
     label: &'static str,
+    icon: Option<&'static str>,
     theme: Theme,
     listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_2()
         .py(px(2.))
         .rounded_sm()
@@ -19,6 +24,7 @@ pub(crate) fn toolbar_button(
         .text_color(rgb(theme.text))
         .font_family("Menlo")
         .text_size(px(12.))
+        .children(icon.map(|icon| icon_element(icon, theme.text, px(14.))))
         .child(label)
         .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
         .on_mouse_down(MouseButton::Left, listener)
@@ -64,12 +70,31 @@ pub(crate) fn settings_dropdown(
         .bg(rgb(theme.toolbar_bg))
         .text_size(px(12.))
         .child(dropdown_label("File", theme))
-        .child(dropdown_item("menu-new", "New", theme, new_listener))
-        .child(dropdown_item("menu-open", "Open", theme, open_listener))
-        .child(dropdown_item("menu-save", "Save", theme, save_listener))
+        .child(dropdown_item(
+            "menu-new",
+            "New",
+            "icons/file.svg",
+            theme,
+            new_listener,
+        ))
+        .child(dropdown_item(
+            "menu-open",
+            "Open",
+            "icons/open-folder.svg",
+            theme,
+            open_listener,
+        ))
+        .child(dropdown_item(
+            "menu-save",
+            "Save",
+            "icons/save.svg",
+            theme,
+            save_listener,
+        ))
         .child(dropdown_item(
             "menu-save-as",
             "Save As",
+            "icons/save-as.svg",
             theme,
             save_as_listener,
         ))
@@ -77,24 +102,28 @@ pub(crate) fn settings_dropdown(
         .child(dropdown_item(
             "menu-new-tab",
             "New Tab",
+            "icons/tab.svg",
             theme,
             new_tab_listener,
         ))
         .child(dropdown_item(
             "menu-close-tab",
             "Close Tab",
+            "icons/close.svg",
             theme,
             close_tab_listener,
         ))
         .child(dropdown_item(
             "menu-next-tab",
             "Next Tab",
+            "icons/next.svg",
             theme,
             next_tab_listener,
         ))
         .child(dropdown_item(
             "menu-previous-tab",
             "Previous Tab",
+            "icons/previous.svg",
             theme,
             previous_tab_listener,
         ))
@@ -105,6 +134,7 @@ pub(crate) fn settings_dropdown(
                 "{} Line Numbers",
                 if show_line_numbers { "Hide" } else { "Show" }
             ),
+            "icons/line-numbers.svg",
             theme,
             line_numbers_listener,
         ))
@@ -118,18 +148,21 @@ pub(crate) fn settings_dropdown(
                     "Show"
                 }
             ),
+            "icons/footer.svg",
             theme,
             footer_line_listener,
         ))
         .child(dropdown_item(
             "menu-autosave-edits",
             autosave_label,
+            "icons/autosave.svg",
             theme,
             autosave_listener,
         ))
         .child(dropdown_item(
             "menu-theme",
             theme_label,
+            "icons/theme.svg",
             theme,
             theme_listener,
         ))
@@ -147,11 +180,18 @@ fn dropdown_label(label: &'static str, theme: Theme) -> impl IntoElement {
 fn dropdown_item(
     id: &'static str,
     label: impl Into<String>,
+    icon: &'static str,
     theme: Theme,
     listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+
     div()
         .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
         .px_2()
         .py(px(3.))
         .rounded_sm()
@@ -159,9 +199,19 @@ fn dropdown_item(
         .text_color(rgb(theme.text))
         .font_family("Menlo")
         .text_size(px(12.))
-        .child(label.into())
+        .child(icon_element(icon, theme.muted_text, px(14.)))
+        .child(label)
         .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
         .on_mouse_down(MouseButton::Left, listener)
+}
+
+fn icon_element(path: &'static str, color: u32, size: Pixels) -> impl IntoElement {
+    svg()
+        .path(path)
+        .w(size)
+        .h(size)
+        .text_color(rgb(color))
+        .flex_none()
 }
 
 pub(crate) fn tab_button(
@@ -222,11 +272,11 @@ pub(crate) fn tab_button(
         .child(
             div()
                 .id(("close-tab", idx))
-                .px_1()
+                .p(px(2.))
                 .rounded_sm()
                 .text_color(rgb(theme.muted_text))
                 .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
                 .on_mouse_down(MouseButton::Left, close_listener)
-                .child("x"),
+                .child(icon_element("icons/close.svg", theme.muted_text, px(10.))),
         )
 }

@@ -1,4 +1,5 @@
 mod app_paths;
+mod assets;
 mod editor;
 mod storage;
 mod theme;
@@ -12,6 +13,7 @@ use std::{
 
 use editor::{DragSelectionMode, EditorElement};
 
+use assets::EmbeddedAssets;
 use gpui::{
     actions, div, prelude::*, px, rgb, size, App, Application, Bounds, Context, CursorStyle,
     FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
@@ -749,6 +751,7 @@ impl Render for DraftApp {
                     .child(toolbar_button(
                         "settings",
                         "Settings",
+                        Some("icons/settings.svg"),
                         theme,
                         cx.listener(Self::settings_click),
                     ))
@@ -818,7 +821,8 @@ impl Render for DraftApp {
                     }))
                     .child(toolbar_button(
                         "new-tab",
-                        "+",
+                        "",
+                        Some("icons/plus.svg"),
                         theme,
                         cx.listener(Self::new_tab_click),
                     )),
@@ -1144,113 +1148,115 @@ impl Focusable for DraftApp {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-n", NewFile, None),
-            KeyBinding::new("cmd-t", NewTab, None),
-            KeyBinding::new("cmd-w", CloseTab, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("cmd-shift-[", PreviousTab, None),
-            KeyBinding::new("cmd-1", SwitchToTab1, None),
-            KeyBinding::new("cmd-2", SwitchToTab2, None),
-            KeyBinding::new("cmd-3", SwitchToTab3, None),
-            KeyBinding::new("cmd-4", SwitchToTab4, None),
-            KeyBinding::new("cmd-5", SwitchToTab5, None),
-            KeyBinding::new("cmd-6", SwitchToTab6, None),
-            KeyBinding::new("cmd-7", SwitchToTab7, None),
-            KeyBinding::new("cmd-8", SwitchToTab8, None),
-            KeyBinding::new("cmd-9", SwitchToTab9, None),
-            KeyBinding::new("cmd-o", OpenFile, None),
-            KeyBinding::new("cmd-s", SaveFile, None),
-            KeyBinding::new("cmd-shift-s", SaveFileAs, None),
-            KeyBinding::new("enter", Enter, None),
-            KeyBinding::new("backspace", Backspace, None),
-            KeyBinding::new("delete", Delete, None),
-            KeyBinding::new("left", Left, None),
-            KeyBinding::new("right", Right, None),
-            KeyBinding::new("up", Up, None),
-            KeyBinding::new("down", Down, None),
-            KeyBinding::new("pageup", PageUp, None),
-            KeyBinding::new("pagedown", PageDown, None),
-            KeyBinding::new("home", Home, None),
-            KeyBinding::new("end", End, None),
-            KeyBinding::new("shift-left", SelectLeft, None),
-            KeyBinding::new("shift-right", SelectRight, None),
-            KeyBinding::new("cmd-a", SelectAll, None),
-            KeyBinding::new("cmd-v", Paste, None),
-            KeyBinding::new("cmd-c", Copy, None),
-            KeyBinding::new("cmd-x", Cut, None),
-            KeyBinding::new("cmd-z", Undo, None),
-            KeyBinding::new("cmd-shift-z", Redo, None),
-            KeyBinding::new("cmd-y", Redo, None),
-            KeyBinding::new("cmd-q", Quit, None),
-        ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![
-            Menu {
-                name: "Draft".into(),
-                items: vec![MenuItem::action("Quit Draft", Quit)],
-            },
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("New", NewFile),
-                    MenuItem::action("New Tab", NewTab),
-                    MenuItem::action("Close Tab", CloseTab),
-                    MenuItem::action("Open...", OpenFile),
-                    MenuItem::action("Save", SaveFile),
-                    MenuItem::action("Save As...", SaveFileAs),
-                ],
-            },
-            Menu {
-                name: "Tabs".into(),
-                items: vec![
-                    MenuItem::action("Next Tab", NextTab),
-                    MenuItem::action("Previous Tab", PreviousTab),
-                ],
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
-                    MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
-                    MenuItem::action("Toggle Autosave Edits", ToggleAutosaveEdits),
-                    MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
-                ],
-            },
-            Menu {
-                name: "Edit".into(),
-                items: vec![
-                    MenuItem::os_action("Undo", Undo, OsAction::Undo),
-                    MenuItem::os_action("Redo", Redo, OsAction::Redo),
-                    MenuItem::os_action("Cut", Cut, OsAction::Cut),
-                    MenuItem::os_action("Copy", Copy, OsAction::Copy),
-                    MenuItem::os_action("Paste", Paste, OsAction::Paste),
-                    MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-                ],
-            },
-        ]);
-
-        let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Draft".into()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
+    Application::new()
+        .with_assets(EmbeddedAssets)
+        .run(|cx: &mut App| {
+            cx.bind_keys([
+                KeyBinding::new("cmd-n", NewFile, None),
+                KeyBinding::new("cmd-t", NewTab, None),
+                KeyBinding::new("cmd-w", CloseTab, None),
+                KeyBinding::new("cmd-shift-]", NextTab, None),
+                KeyBinding::new("cmd-shift-[", PreviousTab, None),
+                KeyBinding::new("cmd-1", SwitchToTab1, None),
+                KeyBinding::new("cmd-2", SwitchToTab2, None),
+                KeyBinding::new("cmd-3", SwitchToTab3, None),
+                KeyBinding::new("cmd-4", SwitchToTab4, None),
+                KeyBinding::new("cmd-5", SwitchToTab5, None),
+                KeyBinding::new("cmd-6", SwitchToTab6, None),
+                KeyBinding::new("cmd-7", SwitchToTab7, None),
+                KeyBinding::new("cmd-8", SwitchToTab8, None),
+                KeyBinding::new("cmd-9", SwitchToTab9, None),
+                KeyBinding::new("cmd-o", OpenFile, None),
+                KeyBinding::new("cmd-s", SaveFile, None),
+                KeyBinding::new("cmd-shift-s", SaveFileAs, None),
+                KeyBinding::new("enter", Enter, None),
+                KeyBinding::new("backspace", Backspace, None),
+                KeyBinding::new("delete", Delete, None),
+                KeyBinding::new("left", Left, None),
+                KeyBinding::new("right", Right, None),
+                KeyBinding::new("up", Up, None),
+                KeyBinding::new("down", Down, None),
+                KeyBinding::new("pageup", PageUp, None),
+                KeyBinding::new("pagedown", PageDown, None),
+                KeyBinding::new("home", Home, None),
+                KeyBinding::new("end", End, None),
+                KeyBinding::new("shift-left", SelectLeft, None),
+                KeyBinding::new("shift-right", SelectRight, None),
+                KeyBinding::new("cmd-a", SelectAll, None),
+                KeyBinding::new("cmd-v", Paste, None),
+                KeyBinding::new("cmd-c", Copy, None),
+                KeyBinding::new("cmd-x", Cut, None),
+                KeyBinding::new("cmd-z", Undo, None),
+                KeyBinding::new("cmd-shift-z", Redo, None),
+                KeyBinding::new("cmd-y", Redo, None),
+                KeyBinding::new("cmd-q", Quit, None),
+            ]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.set_menus(vec![
+                Menu {
+                    name: "Draft".into(),
+                    items: vec![MenuItem::action("Quit Draft", Quit)],
                 },
-                |_, cx| cx.new(DraftApp::new),
-            )
-            .unwrap();
+                Menu {
+                    name: "File".into(),
+                    items: vec![
+                        MenuItem::action("New", NewFile),
+                        MenuItem::action("New Tab", NewTab),
+                        MenuItem::action("Close Tab", CloseTab),
+                        MenuItem::action("Open...", OpenFile),
+                        MenuItem::action("Save", SaveFile),
+                        MenuItem::action("Save As...", SaveFileAs),
+                    ],
+                },
+                Menu {
+                    name: "Tabs".into(),
+                    items: vec![
+                        MenuItem::action("Next Tab", NextTab),
+                        MenuItem::action("Previous Tab", PreviousTab),
+                    ],
+                },
+                Menu {
+                    name: "View".into(),
+                    items: vec![
+                        MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
+                        MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
+                        MenuItem::action("Toggle Autosave Edits", ToggleAutosaveEdits),
+                        MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
+                    ],
+                },
+                Menu {
+                    name: "Edit".into(),
+                    items: vec![
+                        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                    ],
+                },
+            ]);
 
-        window
-            .update(cx, |app, window, cx| {
-                window.focus(&app.focus_handle(cx));
-                cx.activate(true);
-            })
-            .unwrap();
-    });
+            let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Draft".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(DraftApp::new),
+                )
+                .unwrap();
+
+            window
+                .update(cx, |app, window, cx| {
+                    window.focus(&app.focus_handle(cx));
+                    cx.activate(true);
+                })
+                .unwrap();
+        });
 }
