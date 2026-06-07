@@ -4,12 +4,12 @@ mod theme;
 
 use std::{ops::Range, path::PathBuf};
 
-use editor::EditorElement;
+use editor::{DragSelectionMode, EditorElement};
 
 use gpui::{
     actions, div, prelude::*, px, rgb, size, App, Application, Bounds, Context, CursorStyle,
     FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
-    Pixels, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use storage::{read_last_path, write_last_path};
 use theme::{read_theme_dark, write_theme, Theme};
@@ -68,6 +68,10 @@ pub(crate) struct UndoState {
     pub(crate) preferred_x: Option<Pixels>,
 }
 
+pub(crate) struct ScrollbarDragState {
+    pub(crate) thumb_offset_y: Pixels,
+}
+
 struct DraftApp {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) content: String,
@@ -84,9 +88,15 @@ struct DraftApp {
     pub(crate) last_bounds: Option<Bounds<Pixels>>,
     pub(crate) last_lines: Vec<editor::LineLayoutCache>,
     pub(crate) is_selecting: bool,
+    pub(crate) mouse_drag_position: Option<Point<Pixels>>,
+    pub(crate) mouse_autoscroll_active: bool,
+    pub(crate) mouse_autoscroll_generation: u64,
+    pub(crate) drag_selection_mode: DragSelectionMode,
+    pub(crate) drag_anchor_range: Option<Range<usize>>,
     pub(crate) preferred_x: Option<Pixels>,
     pub(crate) scroll_y: Pixels,
     pub(crate) max_scroll_y: Pixels,
+    pub(crate) scrollbar_drag: Option<ScrollbarDragState>,
 }
 
 impl DraftApp {
@@ -107,9 +117,15 @@ impl DraftApp {
             last_bounds: None,
             last_lines: Vec::new(),
             is_selecting: false,
+            mouse_drag_position: None,
+            mouse_autoscroll_active: false,
+            mouse_autoscroll_generation: 0,
+            drag_selection_mode: DragSelectionMode::Character,
+            drag_anchor_range: None,
             preferred_x: None,
             scroll_y: px(0.),
             max_scroll_y: px(0.),
+            scrollbar_drag: None,
         };
 
         if let Some(path) = read_last_path().filter(|path| path.exists()) {
@@ -177,6 +193,12 @@ impl DraftApp {
         self.last_bounds = None;
         self.last_lines = Vec::new();
         self.is_selecting = false;
+        self.mouse_drag_position = None;
+        self.mouse_autoscroll_active = false;
+        self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
+        self.scrollbar_drag = None;
     }
 
     fn switch_tab(&mut self, idx: usize, cx: &mut Context<Self>) {

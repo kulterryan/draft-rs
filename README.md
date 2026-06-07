@@ -7,7 +7,8 @@ A minimal macOS text editor built with Rust and `gpui`.
 - Multi-tab editing with tab switching and close controls
 - New, Open, Save, and Save As file operations with native dialogs via `rfd`
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
-- Mouse selection and scrolling
+- Mouse selection with single-click placement, Shift+click extension, double-click word selection, and triple-click paragraph selection; dragging after a double- or triple-click expands the selection in word or paragraph granularity; dragging outside the editor viewport autoscrolls continuously
+- Mouse wheel scrolling and a vertical scrollbar (click track to page-scroll, drag thumb to scroll freely)
 - Dark/light theme toggle persisted at `~/.better-notes-theme`
 - Last opened/saved file persisted at `~/.better-notes-last`
 - Dirty indicators for unsaved changes in the toolbar, tab titles, and status path
@@ -27,6 +28,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Cmd+O | Open file |
 | Cmd+S | Save file |
 | Cmd+Shift+S | Save as |
+| Cmd+Z | Undo |
 | Cmd+A | Select all |
 | Cmd+C | Copy |
 | Cmd+X | Cut |

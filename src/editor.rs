@@ -1,16 +1,17 @@
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use gpui::{
     fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
     Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ScrollWheelEvent, SharedString, Style, TextAlign, TextRun, Timer, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Backspace, Copy, Cut, Delete, Down, DraftApp, End, Enter, Home, Left, Paste, Right, SelectAll,
-    SelectLeft, SelectRight, Undo, UndoState, Up,
+    Backspace, Copy, Cut, Delete, Down, DraftApp, End, Enter, Home, Left, Paste, Right,
+    ScrollbarDragState, SelectAll, SelectLeft, SelectRight, Undo, UndoState, Up,
 };
 
 #[derive(Clone)]
@@ -25,6 +26,13 @@ pub(crate) struct LineLayoutCache {
 
 pub(crate) struct EditorElement {
     app: Entity<DraftApp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragSelectionMode {
+    Character,
+    Word,
+    Paragraph,
 }
 
 impl EditorElement {
@@ -43,8 +51,15 @@ pub(crate) struct EditorPrepaintState {
     lines: Vec<LineLayoutCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    scrollbar_track: Option<PaintQuad>,
+    scrollbar_thumb: Option<PaintQuad>,
     scroll_y: Pixels,
     max_scroll_y: Pixels,
+}
+
+struct ScrollbarGeometry {
+    track: Bounds<Pixels>,
+    thumb: Bounds<Pixels>,
 }
 
 impl DraftApp {
@@ -52,7 +67,14 @@ impl DraftApp {
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.is_selecting = false;
+        self.mouse_drag_position = None;
+        self.mouse_autoscroll_active = false;
+        self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
         self.preferred_x = None;
+        self.scrollbar_drag = None;
     }
 
     fn replace_selection(&mut self, new_text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,11 +215,42 @@ impl DraftApp {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        if self.handle_scrollbar_mouse_down(event, cx) {
+            return;
+        }
+
         self.is_selecting = true;
-        if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+        self.mouse_drag_position = Some(event.position);
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
+        self.marked_range = None;
+        let offset = self.index_for_mouse_position(event.position);
+        if event.click_count >= 3 {
+            let range = self.paragraph_range_at(offset);
+            self.drag_selection_mode = DragSelectionMode::Paragraph;
+            if event.modifiers.shift {
+                let anchor = self.selection_anchor_offset();
+                self.drag_anchor_range = Some(anchor..anchor);
+                self.select_to_range(range, cx);
+            } else {
+                self.drag_anchor_range = Some(range.clone());
+                self.select_range(range, cx);
+            }
+        } else if event.click_count == 2 {
+            let range = self.word_range_at(offset);
+            self.drag_selection_mode = DragSelectionMode::Word;
+            if event.modifiers.shift {
+                let anchor = self.selection_anchor_offset();
+                self.drag_anchor_range = Some(anchor..anchor);
+                self.select_to_range(range, cx);
+            } else {
+                self.drag_anchor_range = Some(range.clone());
+                self.select_range(range, cx);
+            }
+        } else if event.modifiers.shift {
+            self.select_to(offset, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), cx);
+            self.move_to(offset, cx);
         }
     }
 
@@ -208,6 +261,12 @@ impl DraftApp {
         _: &mut Context<Self>,
     ) {
         self.is_selecting = false;
+        self.mouse_drag_position = None;
+        self.mouse_autoscroll_active = false;
+        self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
+        self.scrollbar_drag = None;
     }
 
     pub(crate) fn on_mouse_move(
@@ -216,9 +275,101 @@ impl DraftApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+        if self.scrollbar_drag.is_some() {
+            self.drag_scrollbar_thumb(event.position.y, cx);
+            return;
         }
+
+        if self.is_selecting {
+            self.mouse_drag_position = Some(event.position);
+            if self.autoscroll_for_mouse_position(event.position, cx) {
+                let scroll_y = self.scroll_y;
+                self.select_for_mouse_position_preserving_scroll(event.position, scroll_y, cx);
+            } else {
+                self.select_for_mouse_position(event.position, cx);
+            }
+            self.start_mouse_autoscroll(cx);
+        }
+    }
+
+    fn handle_scrollbar_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != MouseButton::Left {
+            return false;
+        }
+
+        let Some(geometry) = self.scrollbar_geometry() else {
+            return false;
+        };
+        if !point_in_bounds(event.position, geometry.track) {
+            return false;
+        }
+
+        cx.stop_propagation();
+        self.is_selecting = false;
+        self.mouse_drag_position = None;
+        self.cancel_mouse_autoscroll();
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
+
+        if point_in_bounds(event.position, geometry.thumb) {
+            self.scrollbar_drag = Some(ScrollbarDragState {
+                thumb_offset_y: event.position.y - geometry.thumb.top(),
+            });
+        } else {
+            let page = self
+                .last_bounds
+                .as_ref()
+                .map(|bounds| (bounds.size.height - self.line_height()).max(self.line_height()))
+                .unwrap_or_else(|| self.line_height());
+            let scroll_y = if event.position.y < geometry.thumb.top() {
+                self.scroll_y - page
+            } else {
+                self.scroll_y + page
+            }
+            .max(px(0.))
+            .min(self.max_scroll_y);
+            if scroll_y != self.scroll_y {
+                self.scroll_y = scroll_y;
+                cx.notify();
+            }
+        }
+
+        true
+    }
+
+    fn drag_scrollbar_thumb(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
+        let (Some(geometry), Some(drag)) =
+            (self.scrollbar_geometry(), self.scrollbar_drag.as_ref())
+        else {
+            self.scrollbar_drag = None;
+            return;
+        };
+
+        let travel = (geometry.track.size.height - geometry.thumb.size.height).max(px(0.));
+        if travel <= px(0.) {
+            return;
+        }
+
+        let thumb_top = (mouse_y - drag.thumb_offset_y)
+            .max(geometry.track.top())
+            .min(geometry.track.bottom() - geometry.thumb.size.height);
+        let scroll_y = (self.max_scroll_y * ((thumb_top - geometry.track.top()) / travel))
+            .max(px(0.))
+            .min(self.max_scroll_y);
+
+        if scroll_y != self.scroll_y {
+            self.scroll_y = scroll_y;
+            cx.notify();
+        }
+    }
+
+    fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
+        let bounds = *self.last_bounds.as_ref()?;
+        scrollbar_geometry(bounds, self.scroll_y, self.max_scroll_y)
     }
 
     pub(crate) fn on_scroll_wheel(
@@ -258,6 +409,160 @@ impl DraftApp {
         self.preferred_x = None;
         self.ensure_cursor_visible();
         cx.notify();
+    }
+
+    fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.set_selected_range(range, false, cx);
+    }
+
+    fn set_selected_range(&mut self, range: Range<usize>, reversed: bool, cx: &mut Context<Self>) {
+        let start = self.clamp_to_boundary(range.start);
+        let end = self.clamp_to_boundary(range.end).max(start);
+        self.selected_range = start..end;
+        self.selection_reversed = reversed && start < end;
+        self.preferred_x = None;
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
+    fn select_granular_range(
+        &mut self,
+        target: Range<usize>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.drag_anchor_range.clone() else {
+            self.select_to(offset, cx);
+            return;
+        };
+
+        let range = if offset < anchor.start {
+            target.start..anchor.end
+        } else {
+            anchor.start..target.end
+        };
+        self.set_selected_range(range, offset < anchor.start, cx);
+    }
+
+    fn select_for_mouse_position(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let offset = self.index_for_mouse_position(position);
+        match self.drag_selection_mode {
+            DragSelectionMode::Character => self.select_to(offset, cx),
+            DragSelectionMode::Word => {
+                let target = self.word_range_at(offset);
+                self.select_granular_range(target, offset, cx);
+            }
+            DragSelectionMode::Paragraph => {
+                let target = self.paragraph_range_at(offset);
+                self.select_granular_range(target, offset, cx);
+            }
+        }
+    }
+
+    fn select_for_mouse_position_preserving_scroll(
+        &mut self,
+        position: Point<Pixels>,
+        scroll_y: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_for_mouse_position(position, cx);
+        if self.scroll_y != scroll_y {
+            self.scroll_y = scroll_y;
+            cx.notify();
+        }
+    }
+
+    fn cancel_mouse_autoscroll(&mut self) {
+        if self.mouse_autoscroll_active {
+            self.mouse_autoscroll_active = false;
+            self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        }
+    }
+
+    fn start_mouse_autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.mouse_autoscroll_active || !self.should_autoscroll_mouse_drag() {
+            return;
+        }
+
+        self.mouse_autoscroll_active = true;
+        self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        let generation = self.mouse_autoscroll_generation;
+        cx.spawn(async move |app, cx| loop {
+            Timer::after(Duration::from_millis(50)).await;
+            let should_continue = app
+                .update(cx, |app, cx| app.autoscroll_mouse_drag(generation, cx))
+                .unwrap_or(false);
+            if !should_continue {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn autoscroll_mouse_drag(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        if generation != self.mouse_autoscroll_generation {
+            return false;
+        }
+
+        let Some(position) = self.mouse_drag_position else {
+            self.mouse_autoscroll_active = false;
+            return false;
+        };
+
+        if !self.is_selecting || !self.should_autoscroll_mouse_drag() {
+            self.mouse_autoscroll_active = false;
+            return false;
+        }
+
+        if self.autoscroll_for_mouse_position(position, cx) {
+            let scroll_y = self.scroll_y;
+            self.select_for_mouse_position_preserving_scroll(position, scroll_y, cx);
+        }
+
+        if self.should_autoscroll_mouse_drag() {
+            true
+        } else {
+            self.mouse_autoscroll_active = false;
+            false
+        }
+    }
+
+    fn should_autoscroll_mouse_drag(&self) -> bool {
+        let (Some(bounds), Some(position)) = (self.last_bounds.as_ref(), self.mouse_drag_position)
+        else {
+            return false;
+        };
+
+        (position.y < bounds.top() && self.scroll_y > px(0.))
+            || (position.y > bounds.bottom() && self.scroll_y < self.max_scroll_y)
+    }
+
+    fn autoscroll_for_mouse_position(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(bounds) = self.last_bounds.as_ref() else {
+            return false;
+        };
+
+        let scroll_y = if position.y < bounds.top() {
+            self.scroll_y - self.line_height()
+        } else if position.y > bounds.bottom() {
+            self.scroll_y + self.line_height()
+        } else {
+            self.scroll_y
+        }
+        .max(px(0.))
+        .min(self.max_scroll_y);
+
+        if scroll_y == self.scroll_y {
+            return false;
+        }
+
+        self.scroll_y = scroll_y;
+        cx.notify();
+        true
     }
 
     fn ensure_cursor_visible(&mut self) {
@@ -322,6 +627,26 @@ impl DraftApp {
         }
     }
 
+    fn selection_anchor_offset(&self) -> usize {
+        if self.selection_reversed {
+            self.selected_range.end
+        } else {
+            self.selected_range.start
+        }
+    }
+
+    fn select_to_range(&mut self, target: Range<usize>, cx: &mut Context<Self>) {
+        let anchor = self.selection_anchor_offset();
+        let (range, reversed) = if target.end <= anchor {
+            (target.start..anchor, true)
+        } else if target.start >= anchor {
+            (anchor..target.end, false)
+        } else {
+            (target, self.selection_reversed)
+        };
+        self.set_selected_range(range, reversed, cx);
+    }
+
     fn current_line_range(&self) -> Option<&LineLayoutCache> {
         self.last_lines
             .get(self.line_index_for_offset(self.cursor_offset()))
@@ -352,7 +677,15 @@ impl DraftApp {
             ((local_y / line_height) as usize).min(self.last_lines.len().saturating_sub(1));
 
         let line = &self.last_lines[line_index];
-        let x = (position.x - bounds.left()).max(px(0.));
+        let right_padding = if self.max_scroll_y > px(0.)
+            && bounds.size.width > scrollbar_reserved_width() + px(1.)
+        {
+            scrollbar_reserved_width()
+        } else {
+            px(0.)
+        };
+        let max_x = (bounds.size.width - right_padding).max(px(0.));
+        let x = (position.x - bounds.left()).max(px(0.)).min(max_x);
         offset_for_visual_x(line, x, line_height)
     }
 
@@ -415,6 +748,96 @@ impl DraftApp {
         } else {
             self.previous_boundary(offset)
         }
+    }
+
+    fn word_range_at(&self, offset: usize) -> Range<usize> {
+        let offset = self.clamp_to_boundary(offset);
+        let Some((mut start, ch)) = self.word_char_at(offset) else {
+            return offset..offset;
+        };
+        let class = WordCharClass::of(ch);
+
+        while let Some((idx, ch)) = self.content[..start].char_indices().next_back() {
+            if WordCharClass::of(ch) != class {
+                break;
+            }
+            start = idx;
+        }
+
+        let mut end = start;
+        while let Some(ch) = self.content[end..].chars().next() {
+            if WordCharClass::of(ch) != class {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+
+        start..end
+    }
+
+    fn word_char_at(&self, offset: usize) -> Option<(usize, char)> {
+        let next = self.content[offset..].chars().next();
+        let previous = self.content[..offset].char_indices().next_back();
+
+        match (previous, next) {
+            (_, Some(ch)) if offset == 0 => Some((offset, ch)),
+            (Some((idx, prev)), None) => Some((idx, prev)),
+            (Some((idx, prev)), Some(ch)) => {
+                let next_class = WordCharClass::of(ch);
+                let previous_class = WordCharClass::of(prev);
+                if next_class == WordCharClass::Whitespace
+                    && previous_class != WordCharClass::Whitespace
+                {
+                    Some((idx, prev))
+                } else {
+                    Some((offset, ch))
+                }
+            }
+            (_, Some(ch)) => Some((offset, ch)),
+            _ => None,
+        }
+    }
+
+    fn paragraph_range_at(&self, offset: usize) -> Range<usize> {
+        let lines = line_ranges(&self.content);
+        let offset = self.clamp_to_boundary(offset);
+        let mut line_index = lines
+            .iter()
+            .position(|line| offset >= line.start && offset <= line.end)
+            .unwrap_or_else(|| lines.len().saturating_sub(1));
+
+        if lines[line_index].is_empty()
+            && lines[line_index].start == self.content.len()
+            && line_index > 0
+            && !self.content[lines[line_index - 1].clone()]
+                .trim()
+                .is_empty()
+        {
+            line_index -= 1;
+        }
+
+        if self.content[lines[line_index].clone()].trim().is_empty() {
+            return lines[line_index].start
+                ..line_end_with_newline(&lines[line_index], &self.content);
+        }
+
+        let mut start_line = line_index;
+        while start_line > 0
+            && !self.content[lines[start_line - 1].clone()]
+                .trim()
+                .is_empty()
+        {
+            start_line -= 1;
+        }
+
+        let mut end_line = line_index;
+        while end_line + 1 < lines.len()
+            && !self.content[lines[end_line + 1].clone()].trim().is_empty()
+        {
+            end_line += 1;
+        }
+
+        lines[start_line].start..line_end_with_newline(&lines[end_line], &self.content)
     }
 
     pub(crate) fn line_height(&self) -> Pixels {
@@ -612,78 +1035,86 @@ impl Element for EditorElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = app.line_height();
         let text_color = style.color;
-        let wrap_width = if bounds.size.width > px(1.) {
-            bounds.size.width
-        } else {
-            px(1.)
-        };
-        let mut paragraphs = Vec::new();
-        let mut lines = Vec::new();
-        let mut selections = Vec::new();
-        let mut cursor = None;
-        let mut visual_line_index = 0;
+        let shape_lines = |wrap_width: Pixels, window: &mut Window| {
+            let mut paragraphs = Vec::new();
+            let mut lines = Vec::new();
+            let mut visual_line_index = 0;
 
-        for range in line_ranges(&app.content) {
-            let line_text: SharedString = app.content[range.clone()].to_string().into();
-            let base_run = TextRun {
-                len: line_text.len(),
-                font: style.font(),
-                color: text_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let runs = marked_runs(&base_run, &app.marked_range, &range);
-            let wrapped_lines = match window.text_system().shape_text(
-                line_text,
-                font_size,
-                &runs,
-                Some(wrap_width),
-                None,
-            ) {
-                Ok(wrapped_lines) => wrapped_lines,
-                Err(error) => {
-                    eprintln!("failed to shape editor text: {error}");
-                    lines.push(LineLayoutCache {
-                        start: range.start,
-                        end: range.end,
-                        line_start: range.start,
-                        line_end: range.end,
-                        visual_index: 0,
-                        line: WrappedLine::default(),
-                    });
-                    visual_line_index += 1;
-                    continue;
-                }
-            };
+            for range in line_ranges(&app.content) {
+                let line_text: SharedString = app.content[range.clone()].to_string().into();
+                let base_run = TextRun {
+                    len: line_text.len(),
+                    font: style.font(),
+                    color: text_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs = marked_runs(&base_run, &app.marked_range, &range);
+                let wrapped_lines = match window.text_system().shape_text(
+                    line_text,
+                    font_size,
+                    &runs,
+                    Some(wrap_width),
+                    None,
+                ) {
+                    Ok(wrapped_lines) => wrapped_lines,
+                    Err(error) => {
+                        eprintln!("failed to shape editor text: {error}");
+                        lines.push(LineLayoutCache {
+                            start: range.start,
+                            end: range.end,
+                            line_start: range.start,
+                            line_end: range.end,
+                            visual_index: 0,
+                            line: WrappedLine::default(),
+                        });
+                        visual_line_index += 1;
+                        continue;
+                    }
+                };
 
-            for wrapped in wrapped_lines {
-                let paragraph_origin = point(
-                    bounds.left(),
-                    bounds.top() + line_height * visual_line_index,
-                );
-                for (visual_index, visual_range) in
-                    visual_ranges(&wrapped, range.start).into_iter().enumerate()
-                {
-                    lines.push(LineLayoutCache {
-                        start: visual_range.start,
-                        end: visual_range.end,
-                        line_start: range.start,
-                        line_end: range.end,
-                        visual_index,
-                        line: wrapped.clone(),
+                for wrapped in wrapped_lines {
+                    let paragraph_origin = point(
+                        bounds.left(),
+                        bounds.top() + line_height * visual_line_index,
+                    );
+                    for (visual_index, visual_range) in
+                        visual_ranges(&wrapped, range.start).into_iter().enumerate()
+                    {
+                        lines.push(LineLayoutCache {
+                            start: visual_range.start,
+                            end: visual_range.end,
+                            line_start: range.start,
+                            line_end: range.end,
+                            visual_index,
+                            line: wrapped.clone(),
+                        });
+                        visual_line_index += 1;
+                    }
+                    paragraphs.push(PrepaintParagraph {
+                        line: wrapped,
+                        origin: paragraph_origin,
                     });
-                    visual_line_index += 1;
                 }
-                paragraphs.push(PrepaintParagraph {
-                    line: wrapped,
-                    origin: paragraph_origin,
-                });
             }
+
+            (paragraphs, lines)
+        };
+
+        let full_wrap_width = bounds.size.width.max(px(1.));
+        let (mut paragraphs, mut lines) = shape_lines(full_wrap_width, window);
+        let content_height = line_height * lines.len().max(1);
+        let mut max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        if max_scroll_y > px(0.) && bounds.size.width > scrollbar_reserved_width() + px(1.) {
+            let reserved_wrap_width = bounds.size.width - scrollbar_reserved_width();
+            (paragraphs, lines) = shape_lines(reserved_wrap_width, window);
+            let content_height = line_height * lines.len().max(1);
+            max_scroll_y = (content_height - bounds.size.height).max(px(0.));
         }
 
-        let content_height = line_height * lines.len().max(1);
-        let max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        let mut selections = Vec::new();
+        let mut cursor = None;
         let scroll_y = app.scroll_y.max(px(0.)).min(max_scroll_y);
         for paragraph in &mut paragraphs {
             paragraph.origin.y -= scroll_y;
@@ -747,6 +1178,10 @@ impl Element for EditorElement {
             lines,
             cursor,
             selections,
+            scrollbar_track: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+                .map(|geometry| fill(geometry.track, rgb(theme.control_bg))),
+            scrollbar_thumb: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+                .map(|geometry| fill(geometry.thumb, rgb(theme.control_border))),
             scroll_y,
             max_scroll_y,
         }
@@ -795,6 +1230,13 @@ impl Element for EditorElement {
             }
         }
 
+        if let Some(track) = prepaint.scrollbar_track.take() {
+            window.paint_quad(track);
+        }
+        if let Some(thumb) = prepaint.scrollbar_thumb.take() {
+            window.paint_quad(thumb);
+        }
+
         let cache = prepaint.lines.clone();
         let scroll_y = prepaint.scroll_y;
         let max_scroll_y = prepaint.max_scroll_y;
@@ -805,6 +1247,58 @@ impl Element for EditorElement {
             app.max_scroll_y = max_scroll_y;
         });
     }
+}
+
+fn scrollbar_reserved_width() -> Pixels {
+    px(14.)
+}
+
+fn scrollbar_geometry(
+    bounds: Bounds<Pixels>,
+    scroll_y: Pixels,
+    max_scroll_y: Pixels,
+) -> Option<ScrollbarGeometry> {
+    if max_scroll_y <= px(0.) || bounds.size.height <= px(0.) {
+        return None;
+    }
+
+    let margin = px(2.);
+    let width = px(8.);
+    let right = bounds.right() - margin;
+    let track = Bounds::from_corners(
+        point(right - width, bounds.top() + margin),
+        point(right, bounds.bottom() - margin),
+    );
+    if track.size.height <= px(0.) {
+        return None;
+    }
+
+    let content_height = bounds.size.height + max_scroll_y;
+    let thumb_height = (track.size.height * (bounds.size.height / content_height))
+        .max(px(24.))
+        .min(track.size.height);
+    let travel = (track.size.height - thumb_height).max(px(0.));
+    let thumb_top = track.top()
+        + if travel > px(0.) {
+            travel * (scroll_y / max_scroll_y)
+        } else {
+            px(0.)
+        };
+
+    Some(ScrollbarGeometry {
+        track,
+        thumb: Bounds::new(
+            point(track.left(), thumb_top),
+            size(track.size.width, thumb_height),
+        ),
+    })
+}
+
+fn point_in_bounds(point: Point<Pixels>, bounds: Bounds<Pixels>) -> bool {
+    point.x >= bounds.left()
+        && point.x <= bounds.right()
+        && point.y >= bounds.top()
+        && point.y <= bounds.bottom()
 }
 
 fn line_ranges(content: &str) -> Vec<Range<usize>> {
@@ -819,6 +1313,33 @@ fn line_ranges(content: &str) -> Vec<Range<usize>> {
         ranges.push(0..0);
     }
     ranges
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordCharClass {
+    Word,
+    Whitespace,
+    Punctuation,
+}
+
+impl WordCharClass {
+    fn of(ch: char) -> Self {
+        if ch.is_alphanumeric() || ch == '_' {
+            Self::Word
+        } else if ch.is_whitespace() {
+            Self::Whitespace
+        } else {
+            Self::Punctuation
+        }
+    }
+}
+
+fn line_end_with_newline(line: &Range<usize>, content: &str) -> usize {
+    if line.end < content.len() && content[line.end..].starts_with('\n') {
+        line.end + 1
+    } else {
+        line.end
+    }
 }
 
 fn visual_ranges(line: &WrappedLine, start_offset: usize) -> Vec<Range<usize>> {
