@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui::{
     fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
     Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -17,7 +17,10 @@ use crate::{
 pub(crate) struct LineLayoutCache {
     pub(crate) start: usize,
     pub(crate) end: usize,
-    pub(crate) line: ShapedLine,
+    pub(crate) line_start: usize,
+    pub(crate) line_end: usize,
+    pub(crate) visual_index: usize,
+    pub(crate) line: WrappedLine,
 }
 
 pub(crate) struct EditorElement {
@@ -30,15 +33,14 @@ impl EditorElement {
     }
 }
 
-struct PrepaintLine {
-    start: usize,
-    end: usize,
-    line: ShapedLine,
+struct PrepaintParagraph {
+    line: WrappedLine,
     origin: Point<Pixels>,
 }
 
 pub(crate) struct EditorPrepaintState {
-    lines: Vec<PrepaintLine>,
+    paragraphs: Vec<PrepaintParagraph>,
+    lines: Vec<LineLayoutCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
 }
@@ -226,17 +228,17 @@ impl NotesApp {
         }
 
         let current_line = &self.last_lines[line_index];
-        let x = self.preferred_x.unwrap_or_else(|| {
-            current_line
-                .line
-                .x_for_index(cursor.saturating_sub(current_line.start))
-        });
+        let line_height = self.line_height();
+        let x = self
+            .preferred_x
+            .unwrap_or_else(|| x_for_offset(current_line, cursor, line_height));
         let target_line = &self.last_lines[target_index];
-        let offset = target_line.start + target_line.line.closest_index_for_x(x);
+        let offset = offset_for_visual_x(target_line, x, line_height);
         self.preferred_x = Some(x);
 
         if selecting {
             self.select_to(offset, cx);
+            self.preferred_x = Some(x);
         } else {
             self.move_to(offset, cx);
             self.preferred_x = Some(x);
@@ -257,9 +259,13 @@ impl NotesApp {
     }
 
     fn line_index_for_offset(&self, offset: usize) -> usize {
+        if let Some(index) = self.last_lines.iter().position(|line| offset == line.start) {
+            return index;
+        }
+
         self.last_lines
             .iter()
-            .position(|line| offset <= line.end)
+            .position(|line| offset > line.start && offset <= line.end)
             .unwrap_or_else(|| self.last_lines.len().saturating_sub(1))
     }
 
@@ -280,7 +286,7 @@ impl NotesApp {
 
         let line = &self.last_lines[line_index];
         let x = (position.x - bounds.left()).max(px(0.));
-        line.start + line.line.closest_index_for_x(x)
+        offset_for_visual_x(line, x, line_height)
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -452,21 +458,17 @@ impl EntityInputHandler for NotesApp {
         let range = self.range_from_utf16(&range_utf16);
         let line_index = self.line_index_for_offset(range.start);
         let line = self.last_lines.get(line_index)?;
-        let y = bounds.top() + self.line_height() * line_index;
+        let line_height = self.line_height();
+        let y = bounds.top() + line_height * line_index;
+        let end = range.end.min(line.end).max(line.start);
         Some(Bounds::from_corners(
             point(
-                bounds.left()
-                    + line
-                        .line
-                        .x_for_index(range.start.saturating_sub(line.start)),
+                bounds.left() + x_for_offset(line, range.start, line_height),
                 y,
             ),
             point(
-                bounds.left()
-                    + line
-                        .line
-                        .x_for_index(range.end.min(line.end).saturating_sub(line.start)),
-                y + self.line_height(),
+                bounds.left() + x_for_offset(line, end, line_height),
+                y + line_height,
             ),
         ))
     }
@@ -529,11 +531,18 @@ impl Element for EditorElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = app.line_height();
         let text_color = style.color;
+        let wrap_width = if bounds.size.width > px(1.) {
+            bounds.size.width
+        } else {
+            px(1.)
+        };
+        let mut paragraphs = Vec::new();
         let mut lines = Vec::new();
         let mut selections = Vec::new();
         let mut cursor = None;
+        let mut visual_line_index = 0;
 
-        for (line_index, range) in line_ranges(&app.content).into_iter().enumerate() {
+        for range in line_ranges(&app.content) {
             let line_text: SharedString = app.content[range.clone()].to_string().into();
             let base_run = TextRun {
                 len: line_text.len(),
@@ -544,9 +553,55 @@ impl Element for EditorElement {
                 strikethrough: None,
             };
             let runs = marked_runs(&base_run, &app.marked_range, &range);
-            let shaped = window
-                .text_system()
-                .shape_line(line_text, font_size, &runs, None);
+            let wrapped_lines = match window.text_system().shape_text(
+                line_text,
+                font_size,
+                &runs,
+                Some(wrap_width),
+                None,
+            ) {
+                Ok(wrapped_lines) => wrapped_lines,
+                Err(error) => {
+                    eprintln!("failed to shape editor text: {error}");
+                    lines.push(LineLayoutCache {
+                        start: range.start,
+                        end: range.end,
+                        line_start: range.start,
+                        line_end: range.end,
+                        visual_index: 0,
+                        line: WrappedLine::default(),
+                    });
+                    visual_line_index += 1;
+                    continue;
+                }
+            };
+
+            for wrapped in wrapped_lines {
+                let paragraph_origin = point(
+                    bounds.left(),
+                    bounds.top() + line_height * visual_line_index,
+                );
+                for (visual_index, visual_range) in
+                    visual_ranges(&wrapped, range.start).into_iter().enumerate()
+                {
+                    lines.push(LineLayoutCache {
+                        start: visual_range.start,
+                        end: visual_range.end,
+                        line_start: range.start,
+                        line_end: range.end,
+                        visual_index,
+                        line: wrapped.clone(),
+                    });
+                    visual_line_index += 1;
+                }
+                paragraphs.push(PrepaintParagraph {
+                    line: wrapped,
+                    origin: paragraph_origin,
+                });
+            }
+        }
+
+        for (line_index, line) in lines.iter().enumerate() {
             let y = bounds.top() + line_height * line_index;
             let line_bounds = Bounds::new(
                 point(bounds.left(), y),
@@ -554,16 +609,22 @@ impl Element for EditorElement {
             );
 
             if !app.selected_range.is_empty() {
-                let start = app.selected_range.start.max(range.start);
-                let end = app.selected_range.end.min(range.end);
-                if start < end || selection_includes_newline(&app.selected_range, &range) {
-                    let left = shaped.x_for_index(start.saturating_sub(range.start));
-                    let right_index = if end > start {
-                        end.saturating_sub(range.start)
+                let start = app.selected_range.start.max(line.start);
+                let end = app.selected_range.end.min(line.end);
+                let includes_newline = line.end == line.line_end
+                    && selection_includes_newline(
+                        &app.selected_range,
+                        &(line.line_start..line.line_end),
+                    );
+                if start < end || includes_newline {
+                    let left = x_for_offset(line, start, line_height);
+                    let mut right =
+                        x_for_offset(line, if end > start { end } else { line.end }, line_height);
+                    if includes_newline {
+                        right += px(6.);
                     } else {
-                        range.end - range.start
-                    };
-                    let right = shaped.x_for_index(right_index).max(left + px(6.));
+                        right = right.max(left + px(6.));
+                    }
                     selections.push(fill(
                         Bounds::from_corners(
                             point(bounds.left() + left, line_bounds.top()),
@@ -575,23 +636,17 @@ impl Element for EditorElement {
             }
 
             let cursor_offset = app.cursor_offset();
-            if cursor.is_none() && cursor_offset >= range.start && cursor_offset <= range.end {
-                let x = shaped.x_for_index(cursor_offset.saturating_sub(range.start));
+            if cursor.is_none() && line_index == visual_index_for_offset(&lines, cursor_offset) {
+                let x = x_for_offset(line, cursor_offset, line_height);
                 cursor = Some(fill(
                     Bounds::new(point(bounds.left() + x, y), size(px(2.), line_height)),
                     rgb(theme.cursor),
                 ));
             }
-
-            lines.push(PrepaintLine {
-                start: range.start,
-                end: range.end,
-                line: shaped,
-                origin: point(bounds.left(), y),
-            });
         }
 
         EditorPrepaintState {
+            paragraphs,
             lines,
             cursor,
             selections,
@@ -622,9 +677,16 @@ impl Element for EditorElement {
             window.paint_quad(selection);
         }
 
-        for line in &prepaint.lines {
+        for line in &prepaint.paragraphs {
             line.line
-                .paint(line.origin, line_height, window, cx)
+                .paint(
+                    line.origin,
+                    line_height,
+                    TextAlign::default(),
+                    Some(bounds),
+                    window,
+                    cx,
+                )
                 .unwrap();
         }
 
@@ -634,15 +696,7 @@ impl Element for EditorElement {
             }
         }
 
-        let cache = prepaint
-            .lines
-            .iter()
-            .map(|line| LineLayoutCache {
-                start: line.start,
-                end: line.end,
-                line: line.line.clone(),
-            })
-            .collect();
+        let cache = prepaint.lines.clone();
         self.app.update(cx, |app, _cx| {
             app.last_bounds = Some(bounds);
             app.last_lines = cache;
@@ -662,6 +716,53 @@ fn line_ranges(content: &str) -> Vec<Range<usize>> {
         ranges.push(0..0);
     }
     ranges
+}
+
+fn visual_ranges(line: &WrappedLine, start_offset: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for boundary in line.wrap_boundaries() {
+        let end = line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+        ranges.push(start_offset + start..start_offset + end);
+        start = end;
+    }
+    ranges.push(start_offset + start..start_offset + line.len());
+    ranges
+}
+
+fn visual_index_for_offset(lines: &[LineLayoutCache], offset: usize) -> usize {
+    if let Some(index) = lines.iter().position(|line| offset == line.start) {
+        return index;
+    }
+
+    lines
+        .iter()
+        .position(|line| offset > line.start && offset <= line.end)
+        .unwrap_or_else(|| lines.len().saturating_sub(1))
+}
+
+fn x_for_offset(line: &LineLayoutCache, offset: usize, line_height: Pixels) -> Pixels {
+    let offset = offset
+        .clamp(line.start, line.end)
+        .saturating_sub(line.line_start);
+    let row_start = line.start.saturating_sub(line.line_start);
+    if offset == row_start && line.visual_index > 0 {
+        return px(0.);
+    }
+
+    line.line
+        .position_for_index(offset, line_height)
+        .map(|position| position.x)
+        .unwrap_or(px(0.))
+}
+
+fn offset_for_visual_x(line: &LineLayoutCache, x: Pixels, line_height: Pixels) -> usize {
+    let y = line_height * line.visual_index;
+    let relative = line
+        .line
+        .closest_index_for_position(point(x, y), line_height)
+        .unwrap_or_else(|index| index);
+    line.line_start + relative
 }
 
 fn marked_runs(
