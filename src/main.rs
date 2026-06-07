@@ -24,7 +24,7 @@ use storage::{
     SessionManifest, SessionTabState,
 };
 use theme::{read_theme_dark, write_theme, Theme};
-use ui::{settings_dropdown, tab_button, toolbar_button};
+use ui::{settings_dropdown, tab_button, titlebar, toolbar_button};
 use view_settings::{read_view_settings, write_view_settings, ViewSettings};
 
 actions!(
@@ -736,56 +736,33 @@ impl Render for DraftApp {
             .on_action(cx.listener(Self::toggle_footer_line_number_action))
             .on_action(cx.listener(Self::toggle_autosave_edits_action))
             .on_action(cx.listener(Self::toggle_theme_action))
-            .child(
-                div()
-                    .id("titlebar")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.toolbar_bg))
-                    .text_size(px(12.))
-                    .child(toolbar_button(
-                        "settings",
-                        "Settings",
-                        Some("icons/settings.svg"),
+            .child(titlebar(
+                title_label,
+                theme,
+                self.settings_menu_open.then(|| {
+                    settings_dropdown(
                         theme,
-                        cx.listener(Self::settings_click),
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .font_family("Menlo")
-                            .text_size(px(13.))
-                            .text_color(rgb(theme.text))
-                            .child(title_label),
+                        self.dark_mode,
+                        self.show_line_numbers,
+                        self.show_footer_line_number,
+                        self.autosave_edits,
+                        cx.listener(Self::new_file_click),
+                        cx.listener(Self::open_file_click),
+                        cx.listener(Self::save_file_click),
+                        cx.listener(Self::save_file_as_click),
+                        cx.listener(Self::new_tab_click),
+                        cx.listener(Self::close_active_tab_click),
+                        cx.listener(Self::next_tab_click),
+                        cx.listener(Self::previous_tab_click),
+                        cx.listener(Self::toggle_line_numbers_click),
+                        cx.listener(Self::toggle_footer_line_number_click),
+                        cx.listener(Self::toggle_autosave_edits_click),
+                        cx.listener(Self::theme_click),
                     )
-                    .child(div().flex_1()),
-            )
-            .children(self.settings_menu_open.then(|| {
-                settings_dropdown(
-                    theme,
-                    self.dark_mode,
-                    self.show_line_numbers,
-                    self.show_footer_line_number,
-                    self.autosave_edits,
-                    cx.listener(Self::new_file_click),
-                    cx.listener(Self::open_file_click),
-                    cx.listener(Self::save_file_click),
-                    cx.listener(Self::save_file_as_click),
-                    cx.listener(Self::new_tab_click),
-                    cx.listener(Self::close_active_tab_click),
-                    cx.listener(Self::next_tab_click),
-                    cx.listener(Self::previous_tab_click),
-                    cx.listener(Self::toggle_line_numbers_click),
-                    cx.listener(Self::toggle_footer_line_number_click),
-                    cx.listener(Self::toggle_autosave_edits_click),
-                    cx.listener(Self::theme_click),
-                )
-            }))
+                    .into_any_element()
+                }),
+                cx.listener(Self::settings_click),
+            ))
             .child(
                 div()
                     .id("tab-bar")
@@ -1244,6 +1221,11 @@ fn main() {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         titlebar: Some(TitlebarOptions {
                             title: Some("Draft".into()),
+                            appears_transparent: true,
+                            traffic_light_position: Some(Point {
+                                x: px(12.),
+                                y: px(12.),
+                            }),
                             ..Default::default()
                         }),
                         ..Default::default()

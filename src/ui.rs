@@ -1,6 +1,10 @@
+mod titlebar;
+
 use gpui::{div, prelude::*, px, rgb, svg, App, MouseButton, MouseDownEvent, Pixels, Window};
 
 use crate::theme::Theme;
+
+pub(crate) use titlebar::titlebar;
 
 pub(crate) fn toolbar_button(
     id: &'static str,
