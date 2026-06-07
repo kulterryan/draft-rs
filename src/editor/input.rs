@@ -71,6 +71,7 @@ impl EntityInputHandler for DraftApp {
         self.dirty = true;
         self.preferred_x = None;
         self.ensure_cursor_visible();
+        self.document_did_change();
         cx.notify();
     }
 
@@ -104,6 +105,7 @@ impl EntityInputHandler for DraftApp {
         self.dirty = true;
         self.preferred_x = None;
         self.ensure_cursor_visible();
+        self.document_did_change();
         cx.notify();
     }
 

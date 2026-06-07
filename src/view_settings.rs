@@ -7,6 +7,7 @@ const LEGACY_VIEW_SETTINGS_FILE: &str = ".better-notes-view-settings";
 pub(crate) struct ViewSettings {
     pub(crate) show_line_numbers: bool,
     pub(crate) show_footer_line_number: bool,
+    pub(crate) autosave_edits: bool,
 }
 
 impl Default for ViewSettings {
@@ -14,6 +15,7 @@ impl Default for ViewSettings {
         Self {
             show_line_numbers: false,
             show_footer_line_number: true,
+            autosave_edits: false,
         }
     }
 }
@@ -32,6 +34,7 @@ pub(crate) fn read_view_settings() -> ViewSettings {
         match key.trim() {
             "line_numbers" => settings.show_line_numbers = enabled,
             "footer_line_number" => settings.show_footer_line_number = enabled,
+            "autosave_edits" => settings.autosave_edits = enabled,
             _ => {}
         }
     }
@@ -41,8 +44,8 @@ pub(crate) fn read_view_settings() -> ViewSettings {
 
 pub(crate) fn write_view_settings(settings: ViewSettings) {
     let content = format!(
-        "line_numbers={}\nfooter_line_number={}\n",
-        settings.show_line_numbers, settings.show_footer_line_number
+        "line_numbers={}\nfooter_line_number={}\nautosave_edits={}\n",
+        settings.show_line_numbers, settings.show_footer_line_number, settings.autosave_edits
     );
     let _ = write_config_string(VIEW_SETTINGS_FILE, content);
 }

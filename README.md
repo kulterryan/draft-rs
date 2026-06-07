@@ -4,16 +4,16 @@ A minimal macOS text editor built with Rust and `gpui`.
 
 ## Features
 
-- Multi-tab editing with tab switching and close controls
+- Multi-tab editing with tab switching, close controls, compact tab sizing, and visible `Cmd+1` ... `Cmd+9` tab shortcuts
 - New, Open, Save, and Save As file operations with native dialogs via `rfd`; untitled saves default to `.txt`
 - Custom titlebar with the active file name centered and common actions in a Settings dropdown
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
 - Mouse selection with single-click placement, Shift+click extension, double-click word selection, and triple-click paragraph selection; dragging after a double- or triple-click expands the selection in word or paragraph granularity; dragging outside the editor viewport autoscrolls continuously
 - Mouse wheel scrolling and a vertical scrollbar (click track to page-scroll, drag thumb to scroll freely)
-- Optional line-number gutter and footer current-line display, with view preferences persisted at `$XDG_CONFIG_HOME/draft-app/view-settings` or `~/.config/draft-app/view-settings`
+- Optional line-number gutter, footer current-line display, and file-backed edit autosave, with view preferences persisted at `$XDG_CONFIG_HOME/draft-app/view-settings` or `~/.config/draft-app/view-settings`
 - Dark/light theme toggle persisted at `$XDG_CONFIG_HOME/draft-app/theme` or `~/.config/draft-app/theme`
 - Last opened/saved file persisted at `$XDG_CONFIG_HOME/draft-app/last-path` or `~/.config/draft-app/last-path`
-- Open file-backed tabs and active tab persisted at `$XDG_CONFIG_HOME/draft-app/notes-session` or `~/.config/draft-app/notes-session`
+- Open tabs, active tab, untitled draft contents, and dirty file-backed buffers persisted at `$XDG_CONFIG_HOME/draft-app/notes-session` plus draft files under `$XDG_CONFIG_HOME/draft-app/notes-session-drafts/`
 - Dirty indicators for unsaved changes in tab titles and the footer path
 - Status bar with current file path, current line number, save state, and latest action/error message
 - Native macOS menus for app, file, tab, view, and edit actions
@@ -33,6 +33,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Cmd+S | Save file |
 | Cmd+Shift+S | Save as |
 | Cmd+Z | Undo |
+| Cmd+Shift+Z / Cmd+Y | Redo |
 | Cmd+A | Select all |
 | Cmd+C | Copy |
 | Cmd+X | Cut |
@@ -42,6 +43,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Backspace | Delete previous grapheme or selection |
 | Delete | Delete next grapheme or selection |
 | Left / Right / Up / Down | Move cursor |
+| Page Up / Page Down | Move cursor by one page |
 | Shift+Left / Shift+Right | Extend selection |
 | Home / End | Move to line start/end |
 
@@ -60,6 +62,8 @@ cargo build --release
 ## Persistence
 
 Draft stores app state under `$XDG_CONFIG_HOME/draft-app/` when `XDG_CONFIG_HOME` is set and non-empty, otherwise under `~/.config/draft-app/`. Existing legacy files at `~/.better-notes-theme`, `~/.better-notes-last`, and `~/.better-notes-session` are copied into the new location on first read if the new file does not exist; legacy files are not deleted.
+
+Session state uses `notes-session` as a manifest and stores recoverable draft contents in `notes-session-drafts/`. Untitled tabs and dirty file-backed edits restore after relaunch. The Autosave Edits setting writes dirty file-backed tabs to their existing paths automatically; untitled tabs remain recoverable drafts until saved manually.
 
 ## Dependencies
 

@@ -17,7 +17,10 @@ use gpui::{
     FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
     Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
-use storage::{read_last_path, read_session, write_last_path, write_session, SessionState};
+use storage::{
+    read_last_path, read_session_manifest, write_last_path, write_session_manifest,
+    SessionManifest, SessionTabState,
+};
 use theme::{read_theme_dark, write_theme, Theme};
 use ui::{settings_dropdown, tab_button, toolbar_button};
 use view_settings::{read_view_settings, write_view_settings, ViewSettings};
@@ -44,6 +47,7 @@ actions!(
         SwitchToTab9,
         ToggleLineNumbers,
         ToggleFooterLineNumber,
+        ToggleAutosaveEdits,
         ToggleTheme,
         Enter,
         Backspace,
@@ -58,6 +62,9 @@ actions!(
         SelectRight,
         SelectAll,
         Undo,
+        Redo,
+        PageUp,
+        PageDown,
         Paste,
         Copy,
         Cut,
@@ -70,18 +77,13 @@ struct DocumentState {
     path: Option<PathBuf>,
     dirty: bool,
     undo_stack: Vec<UndoState>,
+    redo_stack: Vec<UndoState>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     preferred_x: Option<Pixels>,
     scroll_y: Pixels,
     max_scroll_y: Pixels,
-}
-
-#[derive(Clone)]
-struct UnresolvedSessionPath {
-    index: usize,
-    path: PathBuf,
 }
 
 #[derive(Clone)]
@@ -104,9 +106,9 @@ struct DraftApp {
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
     pub(crate) undo_stack: Vec<UndoState>,
+    pub(crate) redo_stack: Vec<UndoState>,
     tabs: Vec<DocumentState>,
     active_tab: usize,
-    unresolved_session_paths: Vec<UnresolvedSessionPath>,
     pub(crate) dark_mode: bool,
     pub(crate) status: String,
     pub(crate) status_detail: Option<String>,
@@ -127,6 +129,7 @@ struct DraftApp {
     pub(crate) scrollbar_drag: Option<ScrollbarDragState>,
     pub(crate) show_line_numbers: bool,
     pub(crate) show_footer_line_number: bool,
+    pub(crate) autosave_edits: bool,
     settings_menu_open: bool,
 }
 
@@ -144,9 +147,9 @@ impl DraftApp {
             path: None,
             dirty: false,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
-            unresolved_session_paths: Vec::new(),
             dark_mode: read_theme_dark(),
             status: String::new(),
             status_detail: None,
@@ -167,25 +170,26 @@ impl DraftApp {
             scrollbar_drag: None,
             show_line_numbers: view_settings.show_line_numbers,
             show_footer_line_number: view_settings.show_footer_line_number,
+            autosave_edits: view_settings.autosave_edits,
             settings_menu_open: false,
         };
 
         let mut session_error = None;
-        if let Some(session) = read_session() {
+        if let Some(session) = read_session_manifest() {
             let mut failures = Vec::new();
             let loaded_tabs: Vec<_> = session
-                .paths
+                .tabs
                 .into_iter()
                 .enumerate()
-                .filter_map(|(index, path)| match std::fs::read_to_string(&path) {
-                    Ok(content) => Some((index, Self::document_state_for_path(path, content))),
-                    Err(err) => {
-                        failures.push((path.clone(), err.to_string()));
-                        app.unresolved_session_paths
-                            .push(UnresolvedSessionPath { index, path });
-                        None
-                    }
-                })
+                .filter_map(
+                    |(index, tab)| match Self::document_state_for_session_tab(tab) {
+                        Ok(tab) => Some((index, tab)),
+                        Err((path, err)) => {
+                            failures.push((path, err));
+                            None
+                        }
+                    },
+                )
                 .collect();
 
             if !failures.is_empty() {
@@ -241,6 +245,7 @@ impl DraftApp {
             path: None,
             dirty: false,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -250,12 +255,34 @@ impl DraftApp {
         }
     }
 
-    fn document_state_for_path(path: PathBuf, content: String) -> DocumentState {
+    fn document_state_for_session_tab(
+        tab: SessionTabState,
+    ) -> Result<DocumentState, (PathBuf, String)> {
+        let SessionTabState {
+            path,
+            content,
+            dirty,
+        } = tab;
+
+        if let Some(content) = content {
+            return Ok(Self::document_state(path, content, dirty));
+        }
+
+        match path {
+            Some(path) => std::fs::read_to_string(&path)
+                .map(|content| Self::document_state(Some(path.clone()), content, dirty))
+                .map_err(|err| (path, err.to_string())),
+            None => Ok(Self::document_state(None, String::new(), dirty)),
+        }
+    }
+
+    fn document_state(path: Option<PathBuf>, content: String, dirty: bool) -> DocumentState {
         DocumentState {
             content,
-            path: Some(path),
-            dirty: false,
+            path,
+            dirty,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -290,6 +317,7 @@ impl DraftApp {
             path: self.path.clone(),
             dirty: self.dirty,
             undo_stack: self.undo_stack.clone(),
+            redo_stack: self.redo_stack.clone(),
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
             marked_range: self.marked_range.clone(),
@@ -308,63 +336,20 @@ impl DraftApp {
     fn persist_session(&mut self) {
         self.store_active();
 
-        let mut current_paths = Vec::new();
-        let mut active_current_path_idx = None;
-        for (tab_idx, tab) in self.tabs.iter().enumerate() {
-            let Some(path) = &tab.path else {
-                continue;
-            };
-
-            if tab_idx <= self.active_tab {
-                active_current_path_idx = Some(current_paths.len());
-            }
-            current_paths.push(path.clone());
-        }
-
-        let mut unresolved_session_paths: Vec<_> = self
-            .unresolved_session_paths
+        let tabs = self
+            .tabs
             .iter()
-            .filter(|unresolved| {
-                !current_paths
-                    .iter()
-                    .any(|current| current == &unresolved.path)
+            .map(|tab| SessionTabState {
+                path: tab.path.clone(),
+                content: (tab.path.is_none() || tab.dirty).then(|| tab.content.clone()),
+                dirty: tab.dirty,
             })
-            .cloned()
             .collect();
-        unresolved_session_paths.sort_by_key(|unresolved| unresolved.index);
-        self.unresolved_session_paths = unresolved_session_paths.clone();
 
-        let mut active_tab = 0;
-        let mut paths = Vec::new();
-        let mut current_idx = 0;
-        let mut unresolved_idx = 0;
-        let mut position = 0;
-
-        while unresolved_idx < unresolved_session_paths.len() || current_idx < current_paths.len() {
-            let mut emitted_unresolved = false;
-            while unresolved_idx < unresolved_session_paths.len()
-                && unresolved_session_paths[unresolved_idx].index <= position
-            {
-                let path = unresolved_session_paths[unresolved_idx].path.clone();
-                if !paths.iter().any(|saved| saved == &path) {
-                    paths.push(path);
-                }
-                unresolved_idx += 1;
-                emitted_unresolved = true;
-            }
-
-            if !emitted_unresolved && current_idx < current_paths.len() {
-                if active_current_path_idx == Some(current_idx) {
-                    active_tab = paths.len();
-                }
-                paths.push(current_paths[current_idx].clone());
-                current_idx += 1;
-            }
-
-            position += 1;
-        }
-
-        let _ = write_session(&SessionState { active_tab, paths });
+        let _ = write_session_manifest(&SessionManifest {
+            active_tab: self.active_tab.min(self.tabs.len().saturating_sub(1)),
+            tabs,
+        });
     }
 
     fn load_tab_into_active(&mut self, idx: usize) {
@@ -373,6 +358,7 @@ impl DraftApp {
         self.path = tab.path.clone();
         self.dirty = tab.dirty;
         self.undo_stack = tab.undo_stack.clone();
+        self.redo_stack = tab.redo_stack.clone();
         self.selected_range = tab.selected_range.clone();
         self.selection_reversed = tab.selection_reversed;
         self.marked_range = tab.marked_range.clone();
@@ -482,6 +468,7 @@ impl DraftApp {
                 self.path = Some(path.clone());
                 self.dirty = false;
                 self.undo_stack.clear();
+                self.redo_stack.clear();
                 self.scroll_y = px(0.);
                 self.max_scroll_y = px(0.);
                 self.status = format!("Opened {}", Self::path_file_name(&path));
@@ -539,9 +526,7 @@ impl DraftApp {
         match std::fs::write(&path, &self.content) {
             Ok(()) => {
                 self.path = Some(path.clone());
-                for state in &mut self.undo_stack {
-                    state.dirty = state.content != self.content;
-                }
+                self.mark_current_history_saved();
                 self.dirty = false;
                 self.status = format!("Saved {}", Self::path_file_name(&path));
                 self.status_detail = Some(path.display().to_string());
@@ -550,6 +535,46 @@ impl DraftApp {
             }
             Err(err) => {
                 self.status = format!("Failed to save {}: {err}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
+            }
+        }
+    }
+
+    fn mark_current_history_saved(&mut self) {
+        for state in &mut self.undo_stack {
+            state.dirty = state.content != self.content;
+        }
+        for state in &mut self.redo_stack {
+            state.dirty = state.content != self.content;
+        }
+    }
+
+    pub(crate) fn document_did_change(&mut self) {
+        self.persist_session();
+        if self.autosave_edits {
+            self.autosave_active_tab();
+        }
+    }
+
+    fn autosave_active_tab(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if !self.dirty {
+            return;
+        }
+
+        match std::fs::write(&path, &self.content) {
+            Ok(()) => {
+                self.mark_current_history_saved();
+                self.dirty = false;
+                self.status = format!("Autosaved {}", Self::path_file_name(&path));
+                self.status_detail = Some(path.display().to_string());
+                write_last_path(&path);
+                self.persist_session();
+            }
+            Err(err) => {
+                self.status = format!("Failed to autosave {}: {err}", Self::path_file_name(&path));
                 self.status_detail = Some(path.display().to_string());
             }
         }
@@ -575,10 +600,26 @@ impl DraftApp {
         cx.notify();
     }
 
+    fn toggle_autosave_edits(&mut self, cx: &mut Context<Self>) {
+        self.autosave_edits = !self.autosave_edits;
+        self.persist_view_settings();
+        self.status = if self.autosave_edits {
+            "Autosave edits enabled".to_owned()
+        } else {
+            "Autosave edits disabled".to_owned()
+        };
+        self.status_detail = None;
+        if self.autosave_edits {
+            self.autosave_active_tab();
+        }
+        cx.notify();
+    }
+
     fn persist_view_settings(&self) {
         write_view_settings(ViewSettings {
             show_line_numbers: self.show_line_numbers,
             show_footer_line_number: self.show_footer_line_number,
+            autosave_edits: self.autosave_edits,
         });
     }
 
@@ -640,6 +681,11 @@ impl DraftApp {
 
         (title, dirty)
     }
+
+    fn tab_button_width(&self) -> Pixels {
+        let tab_count = self.tabs.len().max(1) as f32;
+        px((760. / tab_count).clamp(72., 180.))
+    }
 }
 
 impl Render for DraftApp {
@@ -686,6 +732,7 @@ impl Render for DraftApp {
             .on_action(cx.listener(Self::switch_to_tab_9_action))
             .on_action(cx.listener(Self::toggle_line_numbers_action))
             .on_action(cx.listener(Self::toggle_footer_line_number_action))
+            .on_action(cx.listener(Self::toggle_autosave_edits_action))
             .on_action(cx.listener(Self::toggle_theme_action))
             .child(
                 div()
@@ -721,6 +768,7 @@ impl Render for DraftApp {
                     self.dark_mode,
                     self.show_line_numbers,
                     self.show_footer_line_number,
+                    self.autosave_edits,
                     cx.listener(Self::new_file_click),
                     cx.listener(Self::open_file_click),
                     cx.listener(Self::save_file_click),
@@ -731,6 +779,7 @@ impl Render for DraftApp {
                     cx.listener(Self::previous_tab_click),
                     cx.listener(Self::toggle_line_numbers_click),
                     cx.listener(Self::toggle_footer_line_number_click),
+                    cx.listener(Self::toggle_autosave_edits_click),
                     cx.listener(Self::theme_click),
                 )
             }))
@@ -749,11 +798,14 @@ impl Render for DraftApp {
                     .text_size(px(12.))
                     .children((0..self.tabs.len()).map(|i| {
                         let (title, dirty) = self.tab_title_and_dirty(i);
+                        let shortcut = (i < 9).then(|| format!("Cmd+{}", i + 1));
                         tab_button(
                             i,
                             title,
                             dirty,
                             i == self.active_tab,
+                            shortcut,
+                            self.tab_button_width(),
                             theme,
                             cx.listener(move |app, _: &MouseDownEvent, _, cx| {
                                 app.switch_tab(i, cx);
@@ -794,6 +846,7 @@ impl Render for DraftApp {
                             .text_size(px(15.))
                             .line_height(self.line_height())
                             .on_action(cx.listener(Self::undo))
+                            .on_action(cx.listener(Self::redo))
                             .on_action(cx.listener(Self::insert_newline))
                             .on_action(cx.listener(Self::backspace))
                             .on_action(cx.listener(Self::delete))
@@ -801,6 +854,8 @@ impl Render for DraftApp {
                             .on_action(cx.listener(Self::right))
                             .on_action(cx.listener(Self::up))
                             .on_action(cx.listener(Self::down))
+                            .on_action(cx.listener(Self::page_up))
+                            .on_action(cx.listener(Self::page_down))
                             .on_action(cx.listener(Self::home))
                             .on_action(cx.listener(Self::end))
                             .on_action(cx.listener(Self::select_left))
@@ -986,6 +1041,15 @@ impl DraftApp {
         self.toggle_footer_line_number(cx);
     }
 
+    fn toggle_autosave_edits_action(
+        &mut self,
+        _: &ToggleAutosaveEdits,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_autosave_edits(cx);
+    }
+
     fn toggle_theme_action(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_theme(cx);
     }
@@ -1053,6 +1117,15 @@ impl DraftApp {
         self.toggle_footer_line_number(cx);
     }
 
+    fn toggle_autosave_edits_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_autosave_edits(cx);
+    }
+
     fn theme_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_menu_open = false;
         self.toggle_theme(cx);
@@ -1097,6 +1170,8 @@ fn main() {
             KeyBinding::new("right", Right, None),
             KeyBinding::new("up", Up, None),
             KeyBinding::new("down", Down, None),
+            KeyBinding::new("pageup", PageUp, None),
+            KeyBinding::new("pagedown", PageDown, None),
             KeyBinding::new("home", Home, None),
             KeyBinding::new("end", End, None),
             KeyBinding::new("shift-left", SelectLeft, None),
@@ -1106,6 +1181,8 @@ fn main() {
             KeyBinding::new("cmd-c", Copy, None),
             KeyBinding::new("cmd-x", Cut, None),
             KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("cmd-shift-z", Redo, None),
+            KeyBinding::new("cmd-y", Redo, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -1137,6 +1214,7 @@ fn main() {
                 items: vec![
                     MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
                     MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
+                    MenuItem::action("Toggle Autosave Edits", ToggleAutosaveEdits),
                     MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
                 ],
             },
@@ -1144,6 +1222,7 @@ fn main() {
                 name: "Edit".into(),
                 items: vec![
                     MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                    MenuItem::os_action("Redo", Redo, OsAction::Redo),
                     MenuItem::os_action("Cut", Cut, OsAction::Cut),
                     MenuItem::os_action("Copy", Copy, OsAction::Copy),
                     MenuItem::os_action("Paste", Paste, OsAction::Paste),

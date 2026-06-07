@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, rgb, App, MouseButton, MouseDownEvent, Window};
+use gpui::{div, prelude::*, px, rgb, App, MouseButton, MouseDownEvent, Pixels, Window};
 
 use crate::theme::Theme;
 
@@ -29,6 +29,7 @@ pub(crate) fn settings_dropdown(
     dark_mode: bool,
     show_line_numbers: bool,
     show_footer_line_number: bool,
+    autosave_edits: bool,
     new_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     open_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     save_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -39,9 +40,15 @@ pub(crate) fn settings_dropdown(
     previous_tab_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     line_numbers_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     footer_line_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    autosave_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     theme_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let theme_label = if dark_mode { "Light Mode" } else { "Dark Mode" };
+    let autosave_label = if autosave_edits {
+        "Disable Autosave Edits"
+    } else {
+        "Enable Autosave Edits"
+    };
     div()
         .id("settings-dropdown")
         .flex()
@@ -115,6 +122,12 @@ pub(crate) fn settings_dropdown(
             footer_line_listener,
         ))
         .child(dropdown_item(
+            "menu-autosave-edits",
+            autosave_label,
+            theme,
+            autosave_listener,
+        ))
+        .child(dropdown_item(
             "menu-theme",
             theme_label,
             theme,
@@ -156,6 +169,8 @@ pub(crate) fn tab_button(
     title: String,
     dirty: bool,
     active: bool,
+    shortcut: Option<String>,
+    width: Pixels,
     theme: Theme,
     switch_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     close_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -172,6 +187,8 @@ pub(crate) fn tab_button(
         .flex_row()
         .items_center()
         .gap_1()
+        .w(width)
+        .min_w(px(72.))
         .px_2()
         .py(px(2.))
         .rounded_sm()
@@ -187,11 +204,21 @@ pub(crate) fn tab_button(
         .text_size(px(12.))
         .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
         .on_mouse_down(MouseButton::Left, switch_listener)
-        .child(div().max_w(px(180.)).truncate().child(format!(
+        .child(div().flex_1().min_w(px(0.)).truncate().child(format!(
             "{}{}",
             title,
             if dirty { "*" } else { "" }
         )))
+        .children(shortcut.map(|shortcut| {
+            div()
+                .px_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .text_color(rgb(theme.muted_text))
+                .text_size(px(10.))
+                .child(shortcut)
+        }))
         .child(
             div()
                 .id(("close-tab", idx))

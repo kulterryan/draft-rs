@@ -24,14 +24,11 @@ impl DraftApp {
     pub(super) fn push_undo_for_replacement(&mut self, range: &Range<usize>, new_text: &str) {
         if self.content.get(range.clone()) != Some(new_text) {
             self.undo_stack.push(self.undo_snapshot());
+            self.redo_stack.clear();
         }
     }
 
-    pub(crate) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.undo_stack.pop() else {
-            return;
-        };
-
+    fn restore_undo_state(&mut self, state: UndoState) {
         self.content = state.content;
         self.dirty = state.dirty;
         self.selected_range = state.selected_range;
@@ -39,6 +36,27 @@ impl DraftApp {
         self.marked_range = state.marked_range;
         self.preferred_x = state.preferred_x;
         self.ensure_cursor_visible();
+    }
+
+    pub(crate) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.undo_stack.pop() else {
+            return;
+        };
+
+        self.redo_stack.push(self.undo_snapshot());
+        self.restore_undo_state(state);
+        self.document_did_change();
+        cx.notify();
+    }
+
+    pub(crate) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.redo_stack.pop() else {
+            return;
+        };
+
+        self.undo_stack.push(self.undo_snapshot());
+        self.restore_undo_state(state);
+        self.document_did_change();
         cx.notify();
     }
 

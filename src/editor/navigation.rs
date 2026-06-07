@@ -33,6 +33,14 @@ impl DraftApp {
         self.move_vertical(1, false, cx);
     }
 
+    pub(crate) fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(-self.page_line_count(), false, cx);
+    }
+
+    pub(crate) fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(self.page_line_count(), false, cx);
+    }
+
     pub(crate) fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
         let offset = self.current_line_range().map_or(0, |line| line.start);
         self.move_to(offset, cx);
@@ -76,10 +84,11 @@ impl DraftApp {
 
         let cursor = self.cursor_offset();
         let line_index = self.line_index_for_offset(cursor);
+        let line_delta = direction.unsigned_abs();
         let target_index = if direction < 0 {
-            line_index.saturating_sub(1)
+            line_index.saturating_sub(line_delta)
         } else {
-            (line_index + 1).min(self.last_lines.len().saturating_sub(1))
+            (line_index + line_delta).min(self.last_lines.len().saturating_sub(1))
         };
 
         if target_index == line_index {
@@ -107,6 +116,14 @@ impl DraftApp {
     fn current_line_range(&self) -> Option<&LineLayoutCache> {
         self.last_lines
             .get(self.line_index_for_offset(self.cursor_offset()))
+    }
+
+    fn page_line_count(&self) -> isize {
+        self.last_bounds
+            .as_ref()
+            .map(|bounds| (bounds.size.height / self.line_height()) as isize)
+            .unwrap_or(1)
+            .max(1)
     }
 
     pub(super) fn line_index_for_offset(&self, offset: usize) -> usize {

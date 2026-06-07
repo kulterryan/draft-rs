@@ -12,6 +12,10 @@ pub(crate) fn read_config_string(name: &str, legacy_name: &str) -> Option<String
     Some(content)
 }
 
+pub(crate) fn read_config_file_string(name: &str) -> Option<String> {
+    std::fs::read_to_string(config_file(name)?).ok()
+}
+
 pub(crate) fn write_config_string(name: &str, content: impl AsRef<[u8]>) -> io::Result<()> {
     let Some(path) = config_file(name) else {
         return Ok(());
