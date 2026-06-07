@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use crate::app_paths::{read_config_string, write_config_string};
+
+const THEME_FILE: &str = "theme";
+const LEGACY_THEME_FILE: &str = ".better-notes-theme";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
@@ -52,20 +55,11 @@ impl Theme {
     }
 }
 
-fn theme_file() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(|home| PathBuf::from(home).join(".better-notes-theme"))
-}
-
 pub(crate) fn read_theme_dark() -> bool {
-    theme_file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+    read_config_string(THEME_FILE, LEGACY_THEME_FILE)
         .is_some_and(|theme| theme.trim().eq_ignore_ascii_case("dark"))
 }
 
 pub(crate) fn write_theme(dark: bool) {
-    if let Some(theme_file) = theme_file() {
-        let _ = std::fs::write(theme_file, if dark { "dark" } else { "light" });
-    }
+    let _ = write_config_string(THEME_FILE, if dark { "dark" } else { "light" });
 }

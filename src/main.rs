@@ -1,3 +1,4 @@
+mod app_paths;
 mod editor;
 mod storage;
 mod theme;
@@ -11,7 +12,7 @@ use gpui::{
     FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
     Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
-use storage::{read_last_path, write_last_path};
+use storage::{read_last_path, read_session, write_last_path, write_session, SessionState};
 use theme::{read_theme_dark, write_theme, Theme};
 
 actions!(
@@ -59,6 +60,12 @@ struct DocumentState {
 }
 
 #[derive(Clone)]
+struct UnresolvedSessionPath {
+    index: usize,
+    path: PathBuf,
+}
+
+#[derive(Clone)]
 pub(crate) struct UndoState {
     pub(crate) content: String,
     pub(crate) dirty: bool,
@@ -80,6 +87,7 @@ struct DraftApp {
     pub(crate) undo_stack: Vec<UndoState>,
     tabs: Vec<DocumentState>,
     active_tab: usize,
+    unresolved_session_paths: Vec<UnresolvedSessionPath>,
     pub(crate) dark_mode: bool,
     pub(crate) status: String,
     pub(crate) selected_range: Range<usize>,
@@ -109,6 +117,7 @@ impl DraftApp {
             undo_stack: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
+            unresolved_session_paths: Vec::new(),
             dark_mode: read_theme_dark(),
             status: String::new(),
             selected_range: 0..0,
@@ -128,11 +137,62 @@ impl DraftApp {
             scrollbar_drag: None,
         };
 
-        if let Some(path) = read_last_path().filter(|path| path.exists()) {
-            app.load_path(path);
+        let mut session_error = None;
+        if let Some(session) = read_session() {
+            let mut failures = Vec::new();
+            let loaded_tabs: Vec<_> = session
+                .paths
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, path)| match std::fs::read_to_string(&path) {
+                    Ok(content) => Some((index, Self::document_state_for_path(path, content))),
+                    Err(err) => {
+                        failures.push((path.clone(), err.to_string()));
+                        app.unresolved_session_paths
+                            .push(UnresolvedSessionPath { index, path });
+                        None
+                    }
+                })
+                .collect();
+
+            if !failures.is_empty() {
+                session_error = Some(Self::session_error_status(&failures));
+            }
+
+            if !loaded_tabs.is_empty() {
+                let active_tab = loaded_tabs
+                    .iter()
+                    .position(|(index, _)| *index == session.active_tab)
+                    .or_else(|| {
+                        loaded_tabs
+                            .iter()
+                            .position(|(index, _)| *index > session.active_tab)
+                    })
+                    .or_else(|| {
+                        loaded_tabs
+                            .iter()
+                            .rposition(|(index, _)| *index < session.active_tab)
+                    })
+                    .unwrap_or(0);
+                app.tabs = loaded_tabs.into_iter().map(|(_, tab)| tab).collect();
+                app.load_tab_into_active(active_tab);
+            }
         }
-        app.tabs = vec![app.snapshot_active()];
-        app.active_tab = 0;
+
+        if app.tabs.is_empty() {
+            if let Some(path) = read_last_path().filter(|path| path.exists()) {
+                app.load_path(path);
+            }
+        }
+
+        if app.tabs.is_empty() {
+            app.tabs = vec![app.snapshot_active()];
+            app.active_tab = 0;
+        }
+
+        if let Some(status) = session_error {
+            app.status = status;
+        }
 
         app
     }
@@ -156,6 +216,34 @@ impl DraftApp {
         }
     }
 
+    fn document_state_for_path(path: PathBuf, content: String) -> DocumentState {
+        DocumentState {
+            content,
+            path: Some(path),
+            dirty: false,
+            undo_stack: Vec::new(),
+            selected_range: 0..0,
+            selection_reversed: false,
+            marked_range: None,
+            preferred_x: None,
+            scroll_y: px(0.),
+            max_scroll_y: px(0.),
+        }
+    }
+
+    fn session_error_status(failures: &[(PathBuf, String)]) -> String {
+        let (path, err) = &failures[0];
+        if failures.len() == 1 {
+            format!("Failed to reopen {}: {err}", path.display())
+        } else {
+            format!(
+                "Could not reopen {} saved tabs; first: {}: {err}",
+                failures.len(),
+                path.display()
+            )
+        }
+    }
+
     fn snapshot_active(&self) -> DocumentState {
         DocumentState {
             content: self.content.clone(),
@@ -175,6 +263,68 @@ impl DraftApp {
         if self.active_tab < self.tabs.len() {
             self.tabs[self.active_tab] = self.snapshot_active();
         }
+    }
+
+    fn persist_session(&mut self) {
+        self.store_active();
+
+        let mut current_paths = Vec::new();
+        let mut active_current_path_idx = None;
+        for (tab_idx, tab) in self.tabs.iter().enumerate() {
+            let Some(path) = &tab.path else {
+                continue;
+            };
+
+            if tab_idx <= self.active_tab {
+                active_current_path_idx = Some(current_paths.len());
+            }
+            current_paths.push(path.clone());
+        }
+
+        let mut unresolved_session_paths: Vec<_> = self
+            .unresolved_session_paths
+            .iter()
+            .filter(|unresolved| {
+                !current_paths
+                    .iter()
+                    .any(|current| current == &unresolved.path)
+            })
+            .cloned()
+            .collect();
+        unresolved_session_paths.sort_by_key(|unresolved| unresolved.index);
+        self.unresolved_session_paths = unresolved_session_paths.clone();
+
+        let mut active_tab = 0;
+        let mut paths = Vec::new();
+        let mut current_idx = 0;
+        let mut unresolved_idx = 0;
+        let mut position = 0;
+
+        while unresolved_idx < unresolved_session_paths.len() || current_idx < current_paths.len() {
+            let mut emitted_unresolved = false;
+            while unresolved_idx < unresolved_session_paths.len()
+                && unresolved_session_paths[unresolved_idx].index <= position
+            {
+                let path = unresolved_session_paths[unresolved_idx].path.clone();
+                if !paths.iter().any(|saved| saved == &path) {
+                    paths.push(path);
+                }
+                unresolved_idx += 1;
+                emitted_unresolved = true;
+            }
+
+            if !emitted_unresolved && current_idx < current_paths.len() {
+                if active_current_path_idx == Some(current_idx) {
+                    active_tab = paths.len();
+                }
+                paths.push(current_paths[current_idx].clone());
+                current_idx += 1;
+            }
+
+            position += 1;
+        }
+
+        let _ = write_session(&SessionState { active_tab, paths });
     }
 
     fn load_tab_into_active(&mut self, idx: usize) {
@@ -208,6 +358,7 @@ impl DraftApp {
 
         self.store_active();
         self.load_tab_into_active(idx);
+        self.persist_session();
         cx.notify();
     }
 
@@ -218,6 +369,7 @@ impl DraftApp {
         self.load_tab_into_active(idx);
         self.path = None;
         self.status = "New untitled note".to_owned();
+        self.persist_session();
         cx.notify();
     }
 
@@ -244,6 +396,7 @@ impl DraftApp {
         }
 
         self.status = "Closed tab".to_owned();
+        self.persist_session();
         cx.notify();
     }
 
@@ -292,6 +445,11 @@ impl DraftApp {
                 self.status = format!("Opened {}", path.display());
                 self.reset_selection();
                 write_last_path(&path);
+                if self.tabs.is_empty() {
+                    self.tabs = vec![self.snapshot_active()];
+                    self.active_tab = 0;
+                }
+                self.persist_session();
             }
             Err(err) => {
                 self.status = format!("Failed to open {}: {err}", path.display());
@@ -324,6 +482,7 @@ impl DraftApp {
                 self.dirty = false;
                 self.status = format!("Saved {}", path.display());
                 write_last_path(&path);
+                self.persist_session();
             }
             Err(err) => {
                 self.status = format!("Failed to save {}: {err}", path.display());
