@@ -21,6 +21,10 @@ actions!(
         OpenFile,
         SaveFile,
         SaveFileAs,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
         Enter,
         Backspace,
         Delete,
@@ -40,11 +44,23 @@ actions!(
     ]
 );
 
+struct DocumentState {
+    content: String,
+    path: Option<PathBuf>,
+    dirty: bool,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
+    marked_range: Option<Range<usize>>,
+    preferred_x: Option<Pixels>,
+}
+
 struct NotesApp {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) content: String,
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
+    tabs: Vec<DocumentState>,
+    active_tab: usize,
     pub(crate) dark_mode: bool,
     pub(crate) status: String,
     pub(crate) selected_range: Range<usize>,
@@ -63,6 +79,8 @@ impl NotesApp {
             content: String::new(),
             path: None,
             dirty: false,
+            tabs: Vec::new(),
+            active_tab: 0,
             dark_mode: read_theme_dark(),
             status: String::new(),
             selected_range: 0..0,
@@ -77,17 +95,122 @@ impl NotesApp {
         if let Some(path) = read_last_path().filter(|path| path.exists()) {
             app.load_path(path);
         }
+        app.tabs = vec![app.snapshot_active()];
+        app.active_tab = 0;
 
         app
     }
 
     fn new_file(&mut self, cx: &mut Context<Self>) {
-        self.content.clear();
-        self.path = None;
-        self.dirty = false;
-        self.status = "New untitled note".to_owned();
-        self.reset_selection();
+        self.new_tab(cx);
+    }
+
+    fn empty_document_state() -> DocumentState {
+        DocumentState {
+            content: String::new(),
+            path: None,
+            dirty: false,
+            selected_range: 0..0,
+            selection_reversed: false,
+            marked_range: None,
+            preferred_x: None,
+        }
+    }
+
+    fn snapshot_active(&self) -> DocumentState {
+        DocumentState {
+            content: self.content.clone(),
+            path: self.path.clone(),
+            dirty: self.dirty,
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+            marked_range: self.marked_range.clone(),
+            preferred_x: self.preferred_x,
+        }
+    }
+
+    fn store_active(&mut self) {
+        if self.active_tab < self.tabs.len() {
+            self.tabs[self.active_tab] = self.snapshot_active();
+        }
+    }
+
+    fn load_tab_into_active(&mut self, idx: usize) {
+        let tab = &self.tabs[idx];
+        self.content = tab.content.clone();
+        self.path = tab.path.clone();
+        self.dirty = tab.dirty;
+        self.selected_range = tab.selected_range.clone();
+        self.selection_reversed = tab.selection_reversed;
+        self.marked_range = tab.marked_range.clone();
+        self.preferred_x = tab.preferred_x;
+        self.active_tab = idx;
+        self.last_bounds = None;
+        self.last_lines = Vec::new();
+        self.is_selecting = false;
+    }
+
+    fn switch_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx == self.active_tab || idx >= self.tabs.len() {
+            return;
+        }
+
+        self.store_active();
+        self.load_tab_into_active(idx);
         cx.notify();
+    }
+
+    fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.store_active();
+        self.tabs.push(Self::empty_document_state());
+        let idx = self.tabs.len() - 1;
+        self.load_tab_into_active(idx);
+        self.path = None;
+        self.status = "New untitled note".to_owned();
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+
+        self.store_active();
+        if self.tabs.len() == 1 {
+            self.tabs[0] = Self::empty_document_state();
+            self.load_tab_into_active(0);
+        } else {
+            let old_active = self.active_tab;
+            self.tabs.remove(idx);
+            let new_active = if idx == old_active {
+                idx.saturating_sub(1).min(self.tabs.len() - 1)
+            } else if idx < old_active {
+                old_active - 1
+            } else {
+                old_active
+            };
+            self.load_tab_into_active(new_active);
+        }
+
+        self.status = "Closed tab".to_owned();
+        cx.notify();
+    }
+
+    fn next_tab(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.len() > 1 {
+            self.switch_tab((self.active_tab + 1) % self.tabs.len(), cx);
+        }
+    }
+
+    fn previous_tab(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.len() > 1 {
+            let idx = if self.active_tab == 0 {
+                self.tabs.len() - 1
+            } else {
+                self.active_tab - 1
+            };
+            self.switch_tab(idx, cx);
+        }
     }
 
     fn open_file(&mut self, cx: &mut Context<Self>) {
@@ -100,6 +223,15 @@ impl NotesApp {
     fn load_path(&mut self, path: PathBuf) {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
+                let can_reuse_active =
+                    self.content.is_empty() && self.path.is_none() && !self.dirty;
+                if !self.tabs.is_empty() && !can_reuse_active {
+                    self.store_active();
+                    self.tabs.push(Self::empty_document_state());
+                    let idx = self.tabs.len() - 1;
+                    self.load_tab_into_active(idx);
+                }
+
                 self.content = text;
                 self.path = Some(path.clone());
                 self.dirty = false;
@@ -158,6 +290,22 @@ impl NotesApp {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "Untitled".to_owned())
     }
+
+    fn tab_title_and_dirty(&self, idx: usize) -> (String, bool) {
+        let (path, dirty) = if idx == self.active_tab {
+            (&self.path, self.dirty)
+        } else {
+            (&self.tabs[idx].path, self.tabs[idx].dirty)
+        };
+
+        let title = path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned());
+
+        (title, dirty)
+    }
 }
 
 impl Render for NotesApp {
@@ -189,6 +337,10 @@ impl Render for NotesApp {
             .on_action(cx.listener(Self::open_file_action))
             .on_action(cx.listener(Self::save_file_action))
             .on_action(cx.listener(Self::save_file_as_action))
+            .on_action(cx.listener(Self::new_tab_action))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::next_tab_action))
+            .on_action(cx.listener(Self::previous_tab_action))
             .child(
                 div()
                     .id("toolbar")
@@ -233,6 +385,43 @@ impl Render for NotesApp {
                     ))
                     .child(div().flex_grow())
                     .child(div().text_color(rgb(theme.muted_text)).child(dirty_label)),
+            )
+            .child(
+                div()
+                    .id("tab-bar")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.toolbar_bg))
+                    .text_size(px(12.))
+                    .children((0..self.tabs.len()).map(|i| {
+                        let (title, dirty) = self.tab_title_and_dirty(i);
+                        tab_button(
+                            i,
+                            title,
+                            dirty,
+                            i == self.active_tab,
+                            theme,
+                            cx.listener(move |app, _: &MouseDownEvent, _, cx| {
+                                app.switch_tab(i, cx);
+                            }),
+                            cx.listener(move |app, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                app.close_tab(i, cx);
+                            }),
+                        )
+                    }))
+                    .child(toolbar_button(
+                        "new-tab",
+                        "+",
+                        theme,
+                        cx.listener(Self::new_tab_click),
+                    )),
             )
             .child(
                 div()
@@ -315,6 +504,22 @@ impl NotesApp {
         self.save_file_as(cx);
     }
 
+    fn new_tab_action(&mut self, _: &NewTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab(cx);
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(self.active_tab, cx);
+    }
+
+    fn next_tab_action(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.next_tab(cx);
+    }
+
+    fn previous_tab_action(&mut self, _: &PreviousTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.previous_tab(cx);
+    }
+
     fn new_file_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.new_file(cx);
     }
@@ -329,6 +534,10 @@ impl NotesApp {
 
     fn save_file_as_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.save_file_as(cx);
+    }
+
+    fn new_tab_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab(cx);
     }
 
     fn theme_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -364,10 +573,67 @@ fn toolbar_button(
         .on_mouse_down(MouseButton::Left, listener)
 }
 
+fn tab_button(
+    idx: usize,
+    title: String,
+    dirty: bool,
+    active: bool,
+    theme: Theme,
+    switch_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    close_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let bg = if active {
+        theme.editor_bg
+    } else {
+        theme.control_bg
+    };
+
+    div()
+        .id(("tab", idx))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if active {
+            theme.cursor
+        } else {
+            theme.control_border
+        }))
+        .bg(rgb(bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, switch_listener)
+        .child(div().max_w(px(180.)).truncate().child(format!(
+            "{}{}",
+            title,
+            if dirty { "*" } else { "" }
+        )))
+        .child(
+            div()
+                .id(("close-tab", idx))
+                .px_1()
+                .rounded_sm()
+                .text_color(rgb(theme.muted_text))
+                .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+                .on_mouse_down(MouseButton::Left, close_listener)
+                .child("x"),
+        )
+}
+
 fn main() {
     Application::new().run(|cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-n", NewFile, None),
+            KeyBinding::new("cmd-t", NewTab, None),
+            KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PreviousTab, None),
             KeyBinding::new("cmd-o", OpenFile, None),
             KeyBinding::new("cmd-s", SaveFile, None),
             KeyBinding::new("cmd-shift-s", SaveFileAs, None),
@@ -398,9 +664,18 @@ fn main() {
                 name: "File".into(),
                 items: vec![
                     MenuItem::action("New", NewFile),
+                    MenuItem::action("New Tab", NewTab),
+                    MenuItem::action("Close Tab", CloseTab),
                     MenuItem::action("Open...", OpenFile),
                     MenuItem::action("Save", SaveFile),
                     MenuItem::action("Save As...", SaveFileAs),
+                ],
+            },
+            Menu {
+                name: "Tabs".into(),
+                items: vec![
+                    MenuItem::action("Next Tab", NextTab),
+                    MenuItem::action("Previous Tab", PreviousTab),
                 ],
             },
             Menu {
