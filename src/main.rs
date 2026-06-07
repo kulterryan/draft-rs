@@ -20,16 +20,20 @@ impl NotesApp {
 
     fn open_file(&mut self) {
         if let Some(path) = rfd::FileDialog::new().pick_file() {
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    self.text = text;
-                    self.path = Some(path.clone());
-                    self.dirty = false;
-                    self.status = format!("Opened {}", path.display());
-                }
-                Err(err) => {
-                    self.status = format!("Failed to open {}: {err}", path.display());
-                }
+            self.load_path(path);
+        }
+    }
+
+    fn load_path(&mut self, path: PathBuf) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                self.text = text;
+                self.path = Some(path.clone());
+                self.dirty = false;
+                self.status = format!("Opened {}", path.display());
+            }
+            Err(err) => {
+                self.status = format!("Failed to open {}: {err}", path.display());
             }
         }
     }
@@ -105,6 +109,12 @@ impl NotesApp {
 }
 
 impl eframe::App for NotesApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(path) = &self.path {
+            storage.set_string("last_file", path.to_string_lossy().to_string());
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
@@ -174,6 +184,17 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Better Notes",
         options,
-        Box::new(|_cc| Ok(Box::new(NotesApp::default()) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            let mut app = NotesApp::default();
+            if let Some(storage) = cc.storage {
+                if let Some(last) = storage.get_string("last_file") {
+                    let path = PathBuf::from(last);
+                    if path.exists() {
+                        app.load_path(path);
+                    }
+                }
+            }
+            Ok(Box::new(app) as Box<dyn eframe::App>)
+        }),
     )
 }
