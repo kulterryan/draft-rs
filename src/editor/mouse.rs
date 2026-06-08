@@ -16,18 +16,18 @@ impl DraftApp {
         self.mouse_drag_position = Some(event.position);
         self.drag_selection_mode = DragSelectionMode::Character;
         self.drag_anchor_range = None;
-        self.marked_range = None;
+        let marked_range_changed = self.marked_range.take().is_some();
         let offset = self.index_for_mouse_position(event.position);
-        if event.click_count >= 3 {
+        let changed = if event.click_count >= 3 {
             let range = self.paragraph_range_at(offset);
             self.drag_selection_mode = DragSelectionMode::Paragraph;
             if event.modifiers.shift {
                 let anchor = self.selection_anchor_offset();
                 self.drag_anchor_range = Some(anchor..anchor);
-                self.select_to_range(range, cx);
+                self.select_to_range(range, cx)
             } else {
                 self.drag_anchor_range = Some(range.clone());
-                self.select_range(range, cx);
+                self.select_range(range, cx)
             }
         } else if event.click_count == 2 {
             let range = self.word_range_at(offset);
@@ -35,15 +35,18 @@ impl DraftApp {
             if event.modifiers.shift {
                 let anchor = self.selection_anchor_offset();
                 self.drag_anchor_range = Some(anchor..anchor);
-                self.select_to_range(range, cx);
+                self.select_to_range(range, cx)
             } else {
                 self.drag_anchor_range = Some(range.clone());
-                self.select_range(range, cx);
+                self.select_range(range, cx)
             }
         } else if event.modifiers.shift {
-            self.select_to(offset, cx);
+            self.select_to(offset, cx)
         } else {
-            self.move_to(offset, cx);
+            self.move_to(offset, cx)
+        };
+        if marked_range_changed && !changed {
+            cx.notify();
         }
     }
 
@@ -225,6 +228,8 @@ impl DraftApp {
         if self.autoscroll_for_mouse_position(position, cx) {
             let scroll_y = self.scroll_y;
             self.select_for_mouse_position_preserving_scroll(position, scroll_y, cx);
+        } else {
+            self.select_for_mouse_position(position, cx);
         }
 
         if self.should_autoscroll_mouse_drag() {

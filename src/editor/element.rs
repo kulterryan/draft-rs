@@ -213,6 +213,8 @@ impl Element for EditorElement {
                     let left = x_for_offset(line, start, line_height);
                     let mut right =
                         x_for_offset(line, if end > start { end } else { line.end }, line_height);
+                    let selection_top = (line_bounds.top() - px(1.)).max(bounds.top());
+                    let selection_bottom = (line_bounds.bottom() + px(1.)).min(bounds.bottom());
                     if includes_newline {
                         right += px(6.);
                     } else {
@@ -220,8 +222,8 @@ impl Element for EditorElement {
                     }
                     selections.push(fill(
                         Bounds::from_corners(
-                            point(text_left + left, visible_top),
-                            point(text_left + right, visible_bottom),
+                            point(text_left + left, selection_top),
+                            point(text_left + right, selection_bottom),
                         ),
                         rgba(theme.selection),
                     ));
