@@ -59,6 +59,20 @@ cargo run
 cargo build --release
 ```
 
+## macOS App Bundle
+
+Install `cargo-bundle` once:
+
+```sh
+cargo install cargo-bundle
+```
+
+Build `Draft.app` with the configured macOS icon:
+
+```sh
+cargo app
+```
+
 ## Persistence
 
 Draft stores app state under `$XDG_CONFIG_HOME/draft-app/` when `XDG_CONFIG_HOME` is set and non-empty, otherwise under `~/.config/draft-app/`. Existing legacy files at `~/.better-notes-theme`, `~/.better-notes-last`, and `~/.better-notes-session` are copied into the new location on first read if the new file does not exist; legacy files are not deleted.
