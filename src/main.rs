@@ -38,6 +38,10 @@ actions!(
         SaveFileAs,
         NewTab,
         CloseTab,
+        CloseWindow,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullscreen,
         NextTab,
         PreviousTab,
         SwitchToTab1,
@@ -732,6 +736,7 @@ impl Render for DraftApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         window.set_window_title(&self.window_title());
+        window.set_window_edited(self.dirty);
         let dirty_label = if self.dirty {
             "Unsaved changes"
         } else {
@@ -754,6 +759,10 @@ impl Render for DraftApp {
             .text_color(rgb(theme.text))
             .font_family("Menlo")
             .text_size(px(13.))
+            .on_action(cx.listener(Self::close_window_action))
+            .on_action(cx.listener(Self::minimize_window_action))
+            .on_action(cx.listener(Self::zoom_window_action))
+            .on_action(cx.listener(Self::toggle_fullscreen_action))
             .child(titlebar(
                 title_label,
                 theme,
@@ -980,6 +989,32 @@ impl DraftApp {
 
     fn close_tab_action(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
         self.close_tab(self.active_tab, cx);
+    }
+
+    fn close_window_action(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
+    }
+
+    fn minimize_window_action(
+        &mut self,
+        _: &MinimizeWindow,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        window.minimize_window();
+    }
+
+    fn zoom_window_action(&mut self, _: &ZoomWindow, window: &mut Window, _: &mut Context<Self>) {
+        window.zoom_window();
+    }
+
+    fn toggle_fullscreen_action(
+        &mut self,
+        _: &ToggleFullscreen,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        window.toggle_fullscreen();
     }
 
     fn next_tab_action(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -1271,6 +1306,9 @@ fn main() {
             KeyBinding::new("cmd-n", NewFile, None),
             KeyBinding::new("cmd-t", NewTab, None),
             KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-shift-w", CloseWindow, None),
+            KeyBinding::new("cmd-m", MinimizeWindow, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
             KeyBinding::new("cmd-shift-]", NextTab, None),
             KeyBinding::new("cmd-shift-[", PreviousTab, None),
             KeyBinding::new("cmd-1", SwitchToTab1, None),
@@ -1324,9 +1362,19 @@ fn main() {
                     MenuItem::action("New", NewFile),
                     MenuItem::action("New Tab", NewTab),
                     MenuItem::action("Close Tab", CloseTab),
+                    MenuItem::action("Close Window", CloseWindow),
                     MenuItem::action("Open...", OpenFile),
                     MenuItem::action("Save", SaveFile),
                     MenuItem::action("Save As...", SaveFileAs),
+                ],
+            },
+            Menu {
+                name: "Window".into(),
+                items: vec![
+                    MenuItem::action("Minimize", MinimizeWindow),
+                    MenuItem::action("Zoom", ZoomWindow),
+                    MenuItem::separator(),
+                    MenuItem::action("Toggle Full Screen", ToggleFullscreen),
                 ],
             },
             Menu {
