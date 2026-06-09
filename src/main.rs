@@ -26,7 +26,7 @@ use storage::{
     SessionManifest, SessionTabState,
 };
 use theme::{read_theme_dark, write_theme, Theme};
-use ui::{settings_dropdown, tab_button, titlebar, toolbar_button};
+use ui::{context_menu, settings_dropdown, tab_button, titlebar, toolbar_button};
 use view_settings::{read_view_settings, write_view_settings, ViewSettings};
 
 actions!(
@@ -135,6 +135,7 @@ struct DraftApp {
     pub(crate) show_footer_line_number: bool,
     pub(crate) autosave_edits: bool,
     settings_menu_open: bool,
+    context_menu_position: Option<Point<Pixels>>,
 }
 
 impl DraftApp {
@@ -171,6 +172,7 @@ impl DraftApp {
             show_footer_line_number: view_settings.show_footer_line_number,
             autosave_edits: view_settings.autosave_edits,
             settings_menu_open: false,
+            context_menu_position: None,
         };
 
         let mut session_error = None;
@@ -376,6 +378,30 @@ impl DraftApp {
         self.scrollbar_drag = None;
     }
 
+    fn reset_active_document_state(&mut self) {
+        self.content.clear();
+        self.path = None;
+        self.dirty = false;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.preferred_x = None;
+        self.scroll_y = px(0.);
+        self.max_scroll_y = px(0.);
+        self.active_tab = 0;
+        self.last_bounds = None;
+        self.last_lines = Vec::new();
+        self.is_selecting = false;
+        self.mouse_drag_position = None;
+        self.mouse_autoscroll_active = false;
+        self.mouse_autoscroll_generation = self.mouse_autoscroll_generation.wrapping_add(1);
+        self.drag_selection_mode = DragSelectionMode::Character;
+        self.drag_anchor_range = None;
+        self.scrollbar_drag = None;
+    }
+
     fn switch_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx == self.active_tab || idx >= self.tabs.len() {
             return;
@@ -406,8 +432,8 @@ impl DraftApp {
 
         self.store_active();
         if self.tabs.len() == 1 {
-            self.tabs[0] = Self::empty_document_state();
-            self.load_tab_into_active(0);
+            self.tabs.remove(0);
+            self.reset_active_document_state();
         } else {
             let old_active = self.active_tab;
             self.tabs.remove(idx);
@@ -682,6 +708,10 @@ impl DraftApp {
     }
 
     fn tab_layout_widths(&self, viewport_width: Pixels) -> (Pixels, Pixels) {
+        if self.tabs.is_empty() {
+            return (px(0.), px(0.));
+        }
+
         let tab_count = self.tabs.len().max(1) as f32;
         let tab_bar_padding = 16.;
         let tab_gap = 4.;
@@ -718,34 +748,12 @@ impl Render for DraftApp {
         div()
             .flex()
             .flex_col()
+            .relative()
             .size_full()
             .bg(rgb(theme.root_bg))
             .text_color(rgb(theme.text))
             .font_family("Menlo")
             .text_size(px(13.))
-            .track_focus(&self.focus_handle(cx))
-            .key_context("NotesEditor")
-            .on_action(cx.listener(Self::new_file_action))
-            .on_action(cx.listener(Self::open_file_action))
-            .on_action(cx.listener(Self::save_file_action))
-            .on_action(cx.listener(Self::save_file_as_action))
-            .on_action(cx.listener(Self::new_tab_action))
-            .on_action(cx.listener(Self::close_tab_action))
-            .on_action(cx.listener(Self::next_tab_action))
-            .on_action(cx.listener(Self::previous_tab_action))
-            .on_action(cx.listener(Self::switch_to_tab_1_action))
-            .on_action(cx.listener(Self::switch_to_tab_2_action))
-            .on_action(cx.listener(Self::switch_to_tab_3_action))
-            .on_action(cx.listener(Self::switch_to_tab_4_action))
-            .on_action(cx.listener(Self::switch_to_tab_5_action))
-            .on_action(cx.listener(Self::switch_to_tab_6_action))
-            .on_action(cx.listener(Self::switch_to_tab_7_action))
-            .on_action(cx.listener(Self::switch_to_tab_8_action))
-            .on_action(cx.listener(Self::switch_to_tab_9_action))
-            .on_action(cx.listener(Self::toggle_line_numbers_action))
-            .on_action(cx.listener(Self::toggle_footer_line_number_action))
-            .on_action(cx.listener(Self::toggle_autosave_edits_action))
-            .on_action(cx.listener(Self::toggle_theme_action))
             .child(titlebar(
                 title_label,
                 theme,
@@ -844,12 +852,29 @@ impl Render for DraftApp {
                             .bg(rgb(theme.editor_bg))
                             .overflow_hidden()
                             .text_color(rgb(theme.text))
-                            .cursor(CursorStyle::IBeam)
                             .track_focus(&self.focus_handle(cx))
                             .key_context("NotesEditor")
-                            .font_family("Menlo")
-                            .text_size(px(15.))
-                            .line_height(self.line_height())
+                            .on_action(cx.listener(Self::new_file_action))
+                            .on_action(cx.listener(Self::open_file_action))
+                            .on_action(cx.listener(Self::save_file_action))
+                            .on_action(cx.listener(Self::save_file_as_action))
+                            .on_action(cx.listener(Self::new_tab_action))
+                            .on_action(cx.listener(Self::close_tab_action))
+                            .on_action(cx.listener(Self::next_tab_action))
+                            .on_action(cx.listener(Self::previous_tab_action))
+                            .on_action(cx.listener(Self::switch_to_tab_1_action))
+                            .on_action(cx.listener(Self::switch_to_tab_2_action))
+                            .on_action(cx.listener(Self::switch_to_tab_3_action))
+                            .on_action(cx.listener(Self::switch_to_tab_4_action))
+                            .on_action(cx.listener(Self::switch_to_tab_5_action))
+                            .on_action(cx.listener(Self::switch_to_tab_6_action))
+                            .on_action(cx.listener(Self::switch_to_tab_7_action))
+                            .on_action(cx.listener(Self::switch_to_tab_8_action))
+                            .on_action(cx.listener(Self::switch_to_tab_9_action))
+                            .on_action(cx.listener(Self::toggle_line_numbers_action))
+                            .on_action(cx.listener(Self::toggle_footer_line_number_action))
+                            .on_action(cx.listener(Self::toggle_autosave_edits_action))
+                            .on_action(cx.listener(Self::toggle_theme_action))
                             .on_action(cx.listener(Self::undo))
                             .on_action(cx.listener(Self::redo))
                             .on_action(cx.listener(Self::insert_newline))
@@ -869,12 +894,40 @@ impl Render for DraftApp {
                             .on_action(cx.listener(Self::paste))
                             .on_action(cx.listener(Self::copy))
                             .on_action(cx.listener(Self::cut))
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                            .on_mouse_move(cx.listener(Self::on_mouse_move))
-                            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                            .child(EditorElement::new(cx.entity())),
+                            .font_family("Menlo")
+                            .text_size(px(15.))
+                            .line_height(self.line_height())
+                            .child(if self.tabs.is_empty() {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgb(theme.muted_text))
+                                    .child("No open notes. Create a new tab or open a file.")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .cursor(CursorStyle::IBeam)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(Self::on_mouse_down),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(Self::editor_context_menu),
+                                    )
+                                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                                    .on_mouse_up_out(
+                                        MouseButton::Left,
+                                        cx.listener(Self::on_mouse_up),
+                                    )
+                                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                                    .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                                    .child(EditorElement::new(cx.entity()))
+                                    .into_any_element()
+                            }),
                     ),
             )
             .child(footer(
@@ -887,6 +940,20 @@ impl Render for DraftApp {
                 status_detail,
                 dirty_label,
             ))
+            .children(self.context_menu_position.map(|position| {
+                context_menu(
+                    theme,
+                    position,
+                    cx.listener(Self::undo_click),
+                    cx.listener(Self::redo_click),
+                    cx.listener(Self::cut_click),
+                    cx.listener(Self::copy_click),
+                    cx.listener(Self::paste_click),
+                    cx.listener(Self::select_all_click),
+                    cx.listener(Self::close_context_menu_click),
+                )
+                .into_any_element()
+            }))
     }
 }
 
@@ -1067,6 +1134,78 @@ impl DraftApp {
         self.toggle_theme(cx);
     }
 
+    fn editor_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        self.settings_menu_open = false;
+        let viewport = window.viewport_size();
+        let menu_size = size(px(160.), px(176.));
+        let padding = px(8.);
+        let max_x = (viewport.width - menu_size.width - padding).max(padding);
+        let max_y = (viewport.height - menu_size.height - padding).max(padding);
+        self.context_menu_position = Some(Point {
+            x: event.position.x.max(padding).min(max_x),
+            y: event.position.y.max(padding).min(max_y),
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn close_context_menu_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+        cx.notify();
+    }
+
+    fn undo_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+        self.undo(&Undo, window, cx);
+        cx.notify();
+    }
+
+    fn redo_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+        self.redo(&Redo, window, cx);
+        cx.notify();
+    }
+
+    fn cut_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+        self.cut(&Cut, window, cx);
+        cx.notify();
+    }
+
+    fn copy_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+        self.copy(&Copy, window, cx);
+        cx.notify();
+    }
+
+    fn paste_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+        self.paste(&Paste, window, cx);
+        cx.notify();
+    }
+
+    fn select_all_click(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_position = None;
+        self.select_all(&SelectAll, window, cx);
+        cx.notify();
+    }
+
     fn settings_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_menu_open = !self.settings_menu_open;
         cx.notify();
@@ -1079,121 +1218,146 @@ impl Focusable for DraftApp {
     }
 }
 
+fn open_draft_window(cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Draft".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(Point {
+                        x: px(12.),
+                        y: px(12.),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |_, cx| cx.new(DraftApp::new),
+        )
+        .unwrap();
+
+    window
+        .update(cx, |app, window, cx| {
+            window.focus(&app.focus_handle(cx));
+            cx.activate(true);
+        })
+        .unwrap();
+}
+
+fn reopen_draft(cx: &mut App) {
+    if cx.windows().is_empty() {
+        open_draft_window(cx);
+        return;
+    }
+
+    cx.activate(true);
+    if let Some(window) = cx
+        .window_stack()
+        .and_then(|windows| windows.into_iter().next())
+        .or_else(|| cx.windows().into_iter().next())
+    {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 fn main() {
-    Application::new()
-        .with_assets(EmbeddedAssets)
-        .run(|cx: &mut App| {
-            cx.bind_keys([
-                KeyBinding::new("cmd-n", NewFile, None),
-                KeyBinding::new("cmd-t", NewTab, None),
-                KeyBinding::new("cmd-w", CloseTab, None),
-                KeyBinding::new("cmd-shift-]", NextTab, None),
-                KeyBinding::new("cmd-shift-[", PreviousTab, None),
-                KeyBinding::new("cmd-1", SwitchToTab1, None),
-                KeyBinding::new("cmd-2", SwitchToTab2, None),
-                KeyBinding::new("cmd-3", SwitchToTab3, None),
-                KeyBinding::new("cmd-4", SwitchToTab4, None),
-                KeyBinding::new("cmd-5", SwitchToTab5, None),
-                KeyBinding::new("cmd-6", SwitchToTab6, None),
-                KeyBinding::new("cmd-7", SwitchToTab7, None),
-                KeyBinding::new("cmd-8", SwitchToTab8, None),
-                KeyBinding::new("cmd-9", SwitchToTab9, None),
-                KeyBinding::new("cmd-o", OpenFile, None),
-                KeyBinding::new("cmd-s", SaveFile, None),
-                KeyBinding::new("cmd-shift-s", SaveFileAs, None),
-                KeyBinding::new("enter", Enter, None),
-                KeyBinding::new("backspace", Backspace, None),
-                KeyBinding::new("delete", Delete, None),
-                KeyBinding::new("left", Left, None),
-                KeyBinding::new("right", Right, None),
-                KeyBinding::new("up", Up, None),
-                KeyBinding::new("down", Down, None),
-                KeyBinding::new("pageup", PageUp, None),
-                KeyBinding::new("pagedown", PageDown, None),
-                KeyBinding::new("home", Home, None),
-                KeyBinding::new("end", End, None),
-                KeyBinding::new("shift-left", SelectLeft, None),
-                KeyBinding::new("shift-right", SelectRight, None),
-                KeyBinding::new("cmd-a", SelectAll, None),
-                KeyBinding::new("cmd-v", Paste, None),
-                KeyBinding::new("cmd-c", Copy, None),
-                KeyBinding::new("cmd-x", Cut, None),
-                KeyBinding::new("cmd-z", Undo, None),
-                KeyBinding::new("cmd-shift-z", Redo, None),
-                KeyBinding::new("cmd-y", Redo, None),
-                KeyBinding::new("cmd-q", Quit, None),
-            ]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.set_menus(vec![
-                Menu {
-                    name: "Draft".into(),
-                    items: vec![MenuItem::action("Quit Draft", Quit)],
-                },
-                Menu {
-                    name: "File".into(),
-                    items: vec![
-                        MenuItem::action("New", NewFile),
-                        MenuItem::action("New Tab", NewTab),
-                        MenuItem::action("Close Tab", CloseTab),
-                        MenuItem::action("Open...", OpenFile),
-                        MenuItem::action("Save", SaveFile),
-                        MenuItem::action("Save As...", SaveFileAs),
-                    ],
-                },
-                Menu {
-                    name: "Tabs".into(),
-                    items: vec![
-                        MenuItem::action("Next Tab", NextTab),
-                        MenuItem::action("Previous Tab", PreviousTab),
-                    ],
-                },
-                Menu {
-                    name: "View".into(),
-                    items: vec![
-                        MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
-                        MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
-                        MenuItem::action("Toggle Autosave Edits", ToggleAutosaveEdits),
-                        MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
-                    ],
-                },
-                Menu {
-                    name: "Edit".into(),
-                    items: vec![
-                        MenuItem::os_action("Undo", Undo, OsAction::Undo),
-                        MenuItem::os_action("Redo", Redo, OsAction::Redo),
-                        MenuItem::os_action("Cut", Cut, OsAction::Cut),
-                        MenuItem::os_action("Copy", Copy, OsAction::Copy),
-                        MenuItem::os_action("Paste", Paste, OsAction::Paste),
-                        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-                    ],
-                },
-            ]);
-
-            let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Draft".into()),
-                            appears_transparent: true,
-                            traffic_light_position: Some(Point {
-                                x: px(12.),
-                                y: px(12.),
-                            }),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    |_, cx| cx.new(DraftApp::new),
-                )
-                .unwrap();
-
-            window
-                .update(cx, |app, window, cx| {
-                    window.focus(&app.focus_handle(cx));
-                    cx.activate(true);
-                })
-                .unwrap();
+    let app = Application::new().with_assets(EmbeddedAssets);
+    app.on_reopen(reopen_draft);
+    app.run(|cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-n", NewFile, None),
+            KeyBinding::new("cmd-t", NewTab, None),
+            KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PreviousTab, None),
+            KeyBinding::new("cmd-1", SwitchToTab1, None),
+            KeyBinding::new("cmd-2", SwitchToTab2, None),
+            KeyBinding::new("cmd-3", SwitchToTab3, None),
+            KeyBinding::new("cmd-4", SwitchToTab4, None),
+            KeyBinding::new("cmd-5", SwitchToTab5, None),
+            KeyBinding::new("cmd-6", SwitchToTab6, None),
+            KeyBinding::new("cmd-7", SwitchToTab7, None),
+            KeyBinding::new("cmd-8", SwitchToTab8, None),
+            KeyBinding::new("cmd-9", SwitchToTab9, None),
+            KeyBinding::new("cmd-o", OpenFile, None),
+            KeyBinding::new("cmd-s", SaveFile, None),
+            KeyBinding::new("cmd-shift-s", SaveFileAs, None),
+            KeyBinding::new("enter", Enter, None),
+            KeyBinding::new("backspace", Backspace, None),
+            KeyBinding::new("delete", Delete, None),
+            KeyBinding::new("left", Left, None),
+            KeyBinding::new("right", Right, None),
+            KeyBinding::new("up", Up, None),
+            KeyBinding::new("down", Down, None),
+            KeyBinding::new("pageup", PageUp, None),
+            KeyBinding::new("pagedown", PageDown, None),
+            KeyBinding::new("home", Home, None),
+            KeyBinding::new("end", End, None),
+            KeyBinding::new("shift-left", SelectLeft, None),
+            KeyBinding::new("shift-right", SelectRight, None),
+            KeyBinding::new("cmd-a", SelectAll, None),
+            KeyBinding::new("cmd-v", Paste, None),
+            KeyBinding::new("cmd-c", Copy, None),
+            KeyBinding::new("cmd-x", Cut, None),
+            KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("cmd-shift-z", Redo, None),
+            KeyBinding::new("cmd-y", Redo, None),
+            KeyBinding::new("cmd-q", Quit, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &NewFile, cx| {
+            if cx.windows().is_empty() {
+                open_draft_window(cx);
+            }
         });
+        cx.set_menus(vec![
+            Menu {
+                name: "Draft".into(),
+                items: vec![MenuItem::action("Quit Draft", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("New", NewFile),
+                    MenuItem::action("New Tab", NewTab),
+                    MenuItem::action("Close Tab", CloseTab),
+                    MenuItem::action("Open...", OpenFile),
+                    MenuItem::action("Save", SaveFile),
+                    MenuItem::action("Save As...", SaveFileAs),
+                ],
+            },
+            Menu {
+                name: "Tabs".into(),
+                items: vec![
+                    MenuItem::action("Next Tab", NextTab),
+                    MenuItem::action("Previous Tab", PreviousTab),
+                ],
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
+                    MenuItem::action("Toggle Footer Line Number", ToggleFooterLineNumber),
+                    MenuItem::action("Toggle Autosave Edits", ToggleAutosaveEdits),
+                    MenuItem::action("Toggle Light/Dark Theme", ToggleTheme),
+                ],
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                    MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                    MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                    MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                    MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                    MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                ],
+            },
+        ]);
+
+        open_draft_window(cx);
+    });
 }

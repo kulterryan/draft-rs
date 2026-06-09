@@ -61,10 +61,7 @@ pub(crate) fn footer(
                 })
                 .into_any_element()
         } else {
-            div()
-                .id("status-message")
-                .child(status)
-                .into_any_element()
+            div().id("status-message").child(status).into_any_element()
         })
         .child(div().flex_1())
         .child(div().text_color(rgb(theme.muted_text)).child(dirty_label))

@@ -1,4 +1,6 @@
-use gpui::{div, prelude::*, px, rgb, rgba, svg, AnyElement, App, MouseButton, MouseDownEvent, Window};
+use gpui::{
+    div, prelude::*, px, rgb, rgba, svg, AnyElement, App, MouseButton, MouseDownEvent, Window,
+};
 
 use crate::theme::Theme;
 

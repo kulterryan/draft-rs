@@ -1,6 +1,8 @@
 mod titlebar;
 
-use gpui::{div, prelude::*, px, rgb, svg, App, MouseButton, MouseDownEvent, Pixels, Window};
+use gpui::{
+    div, prelude::*, px, rgb, svg, App, MouseButton, MouseDownEvent, Pixels, Point, Window,
+};
 
 use crate::theme::Theme;
 
@@ -172,6 +174,66 @@ pub(crate) fn settings_dropdown(
         ))
 }
 
+pub(crate) fn context_menu(
+    theme: Theme,
+    position: Point<Pixels>,
+    undo_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    redo_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    cut_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    copy_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    paste_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    select_all_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    close_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("editor-context-menu")
+        .absolute()
+        .left(position.x)
+        .top(position.y)
+        .w(px(160.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .rounded_sm()
+        .bg(rgb(theme.toolbar_bg))
+        .text_size(px(12.))
+        .on_mouse_down_out(close_listener)
+        .child(context_menu_item(
+            "context-undo",
+            "Undo",
+            theme,
+            undo_listener,
+        ))
+        .child(context_menu_item(
+            "context-redo",
+            "Redo",
+            theme,
+            redo_listener,
+        ))
+        .child(context_menu_item("context-cut", "Cut", theme, cut_listener))
+        .child(context_menu_item(
+            "context-copy",
+            "Copy",
+            theme,
+            copy_listener,
+        ))
+        .child(context_menu_item(
+            "context-paste",
+            "Paste",
+            theme,
+            paste_listener,
+        ))
+        .child(context_menu_item(
+            "context-select-all",
+            "Select All",
+            theme,
+            select_all_listener,
+        ))
+}
+
 fn dropdown_label(label: &'static str, theme: Theme) -> impl IntoElement {
     div()
         .mt_1()
@@ -204,6 +266,26 @@ fn dropdown_item(
         .font_family("Menlo")
         .text_size(px(12.))
         .child(icon_element(icon, theme.muted_text, px(14.)))
+        .child(label)
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, listener)
+}
+
+fn context_menu_item(
+    id: &'static str,
+    label: &'static str,
+    theme: Theme,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py(px(4.))
+        .rounded_sm()
+        .bg(rgb(theme.control_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
         .child(label)
         .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
         .on_mouse_down(MouseButton::Left, listener)
