@@ -8,8 +8,10 @@ mod ui;
 mod view_settings;
 
 use std::{
+    cell::RefCell,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use editor::{DragSelectionMode, EditorElement};
@@ -17,9 +19,10 @@ use footer::footer;
 
 use assets::EmbeddedAssets;
 use gpui::{
-    actions, div, prelude::*, px, rgb, size, App, Application, Bounds, Context, CursorStyle,
-    FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent, OsAction,
-    Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, size, App, Application, AsyncApp, Bounds, Context,
+    CursorStyle, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent,
+    OsAction, Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions,
 };
 use storage::{
     read_last_path, read_session_manifest, write_last_path, write_session_manifest,
@@ -475,7 +478,11 @@ impl DraftApp {
     }
 
     fn open_file(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new().pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Text and Markdown", &["txt", "md", "markdown"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        {
             self.load_path(path);
             cx.notify();
         }
@@ -1253,7 +1260,7 @@ impl Focusable for DraftApp {
     }
 }
 
-fn open_draft_window(cx: &mut App) {
+fn open_draft_window(cx: &mut App) -> WindowHandle<DraftApp> {
     let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
     let window = cx
         .open_window(
@@ -1280,6 +1287,46 @@ fn open_draft_window(cx: &mut App) {
             cx.activate(true);
         })
         .unwrap();
+
+    window
+}
+
+fn open_paths_in_window(window: WindowHandle<DraftApp>, paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+
+    let _ = window.update(cx, |app, window, cx| {
+        for path in paths {
+            app.load_path(path);
+        }
+        window.focus(&app.focus_handle(cx));
+        window.activate_window();
+        cx.activate(true);
+        cx.notify();
+    });
+}
+
+fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+
+    let window = cx
+        .window_stack()
+        .and_then(|windows| {
+            windows
+                .into_iter()
+                .find_map(|window| window.downcast::<DraftApp>())
+        })
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<DraftApp>())
+        })
+        .unwrap_or_else(|| open_draft_window(cx));
+
+    open_paths_in_window(window, paths, cx);
 }
 
 fn reopen_draft(cx: &mut App) {
@@ -1300,8 +1347,35 @@ fn reopen_draft(cx: &mut App) {
 
 fn main() {
     let app = Application::new().with_assets(EmbeddedAssets);
+    let open_url_paths = Rc::new(RefCell::new(Vec::new()));
+    let async_app = Rc::new(RefCell::new(None::<AsyncApp>));
+
+    app.on_open_urls({
+        let open_url_paths = open_url_paths.clone();
+        let async_app = async_app.clone();
+        move |urls| {
+            let paths: Vec<_> = urls
+                .into_iter()
+                .filter_map(|url| file_url_to_path(&url))
+                .collect();
+            if paths.is_empty() {
+                return;
+            }
+
+            if let Some(async_app) = async_app.borrow().clone() {
+                let executor = async_app.foreground_executor().clone();
+                executor
+                    .spawn(async move {
+                        let _ = async_app.update(|cx| open_paths(paths, cx));
+                    })
+                    .detach();
+            } else {
+                open_url_paths.borrow_mut().extend(paths);
+            }
+        }
+    });
     app.on_reopen(reopen_draft);
-    app.run(|cx: &mut App| {
+    app.run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-n", NewFile, None),
             KeyBinding::new("cmd-t", NewTab, None),
@@ -1406,6 +1480,91 @@ fn main() {
             },
         ]);
 
-        open_draft_window(cx);
+        let window = open_draft_window(cx);
+        *async_app.borrow_mut() = Some(cx.to_async());
+        let paths = open_url_paths.borrow_mut().drain(..).collect();
+        open_paths_in_window(window, paths, cx);
     });
+}
+
+fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path_start = rest.find('/').map(|idx| {
+        let host = &rest[..idx];
+        if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+            Some(&rest[idx..])
+        } else {
+            None
+        }
+    })??;
+    let path = path_start
+        .split_once(['?', '#'])
+        .map_or(path_start, |(path, _)| path);
+
+    Some(PathBuf::from(percent_decode(path)?))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'%' => {
+                let high = hex_value(*bytes.get(idx + 1)?)?;
+                let low = hex_value(*bytes.get(idx + 2)?)?;
+                decoded.push((high << 4) | low);
+                idx += 3;
+            }
+            byte => {
+                decoded.push(byte);
+                idx += 1;
+            }
+        }
+    }
+
+    String::from_utf8(decoded).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_url_to_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn decodes_file_urls_to_paths() {
+        assert_eq!(
+            file_url_to_path("file:///Users/me/My%20Note.md"),
+            Some(PathBuf::from("/Users/me/My Note.md"))
+        );
+        assert_eq!(
+            file_url_to_path("file://localhost/Users/me/caf%C3%A9.md"),
+            Some(PathBuf::from("/Users/me/café.md"))
+        );
+    }
+
+    #[test]
+    fn ignores_non_file_or_remote_urls() {
+        assert_eq!(file_url_to_path("https://example.com/note.md"), None);
+        assert_eq!(
+            file_url_to_path("file://example.com/Users/me/note.md"),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_percent_encoding() {
+        assert_eq!(file_url_to_path("file:///Users/me/bad%ZZ.md"), None);
+        assert_eq!(file_url_to_path("file:///Users/me/bad%.md"), None);
+    }
 }

@@ -5,7 +5,8 @@ A minimal macOS text editor built with Rust and `gpui`.
 ## Features
 
 - Multi-tab editing with tab switching, close controls, and a responsive tab bar: tab widths shrink proportionally to the available space (clamped between 72 px and 180 px) and the strip scrolls horizontally when many tabs are open; each tab badge shows the Command key icon followed by the tab number (1–9)
-- New, Open, Save, and Save As file operations with native dialogs via `rfd`; untitled saves default to `.txt`
+- New, Open, Save, and Save As file operations for `.txt`, `.md`, and `.markdown` files with native dialogs via `rfd`; untitled saves default to `.txt`
+- Files can also be opened from Finder using Open With or by double-clicking associated `.txt`, `.md`, and `.markdown` documents
 - Custom titlebar with native traffic lights, draggable titlebar regions, macOS double-click titlebar behavior, the active file name centered, and common actions in a Settings dropdown
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
 - Mouse selection with single-click placement, Shift+click extension, double-click word selection, and triple-click paragraph selection; dragging after a double- or triple-click expands the selection in word or paragraph granularity; dragging outside the editor viewport autoscrolls continuously
@@ -70,7 +71,7 @@ Install `cargo-bundle` once:
 cargo install cargo-bundle
 ```
 
-Build `Draft.app` with the configured macOS icon:
+Build `Draft.app` with the configured macOS icon and document bindings for `.txt`, `.md`, and `.markdown` files:
 
 ```sh
 cargo app

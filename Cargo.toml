@@ -16,6 +16,12 @@ version = "0.1.0"
 copyright = "Copyright (c) 2026 Ryan Kulter"
 category = "public.app-category.productivity"
 short_description = "A minimal macOS text editor"
+# osx_document_types is not parsed by cargo-bundle 0.11.0; use osx_info_plist_exts instead.
+osx_info_plist_exts = ["assets/document-types.plist"]
+osx_document_types = [
+    { name = "Text Document", role = "Editor", extensions = ["txt"] },
+    { name = "Markdown Document", role = "Editor", extensions = ["md", "markdown"] },
+]
 
 [patch.crates-io]
 block = { path = "vendor/block-0.1.6" }
