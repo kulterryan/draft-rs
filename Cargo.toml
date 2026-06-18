@@ -5,8 +5,12 @@ edition = "2021"
 
 [dependencies]
 gpui = "0.2.2"
+open = "5"
 rfd = "0.15"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
 unicode-segmentation = "1"
+ureq = { version = "3", features = ["json"] }
 
 [package.metadata.bundle]
 name = "Draft"

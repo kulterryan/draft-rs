@@ -5,6 +5,7 @@ mod footer;
 mod storage;
 mod theme;
 mod ui;
+mod updater;
 mod view_settings;
 
 use std::{
@@ -19,18 +20,22 @@ use footer::footer;
 
 use assets::EmbeddedAssets;
 use gpui::{
-    actions, div, prelude::*, px, rgb, size, App, Application, AsyncApp, Bounds, Context,
-    CursorStyle, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent,
-    OsAction, Pixels, Point, Render, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    actions, div, prelude::*, px, rgb, size, App, AppContext, Application, AsyncApp, Bounds,
+    Context, CursorStyle, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton,
+    MouseDownEvent, OsAction, Pixels, Point, Render, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions,
 };
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use storage::{
     read_last_path, read_session_manifest, write_last_path, write_session_manifest,
     SessionManifest, SessionTabState,
 };
 use theme::{read_theme_dark, write_theme, Theme};
-use ui::{context_menu, settings_dropdown, tab_button, titlebar, toolbar_button};
+use ui::{context_menu, settings_dropdown, tab_button, titlebar, toolbar_button, update_banner};
 use view_settings::{read_view_settings, write_view_settings, ViewSettings};
+
+const UPDATE_DISMISSED_FILE: &str = "update-dismissed";
+const LEGACY_UPDATE_DISMISSED_FILE: &str = ".draft-update-dismissed";
 
 actions!(
     draft,
@@ -60,6 +65,9 @@ actions!(
         ToggleFooterLineNumber,
         ToggleAutosaveEdits,
         ToggleTheme,
+        CheckForUpdates,
+        OpenUpdateDownload,
+        DismissUpdateBanner,
         Enter,
         Backspace,
         Delete,
@@ -141,6 +149,9 @@ struct DraftApp {
     pub(crate) show_line_numbers: bool,
     pub(crate) show_footer_line_number: bool,
     pub(crate) autosave_edits: bool,
+    update_available: Option<updater::UpdateInfo>,
+    update_checking: bool,
+    update_dismissed_version: Option<String>,
     settings_menu_open: bool,
     context_menu_position: Option<Point<Pixels>>,
 }
@@ -178,6 +189,14 @@ impl DraftApp {
             show_line_numbers: view_settings.show_line_numbers,
             show_footer_line_number: view_settings.show_footer_line_number,
             autosave_edits: view_settings.autosave_edits,
+            update_available: None,
+            update_checking: false,
+            update_dismissed_version: app_paths::read_config_string(
+                UPDATE_DISMISSED_FILE,
+                LEGACY_UPDATE_DISMISSED_FILE,
+            )
+            .map(|version| version.trim().to_owned())
+            .filter(|version| !version.is_empty()),
             settings_menu_open: false,
             context_menu_position: None,
         };
@@ -240,7 +259,82 @@ impl DraftApp {
             app.status_detail = None;
         }
 
+        app.start_update_check(cx);
+
         app
+    }
+
+    fn start_update_check(&mut self, cx: &mut Context<Self>) {
+        self.start_update_check_internal(false, cx);
+    }
+
+    fn start_update_check_internal(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.update_checking {
+            if manual {
+                self.status = "Already checking for updates".to_owned();
+                self.status_detail = None;
+                cx.notify();
+            }
+            return;
+        }
+
+        self.update_checking = true;
+        if manual {
+            self.status = "Checking for updates...".to_owned();
+            self.status_detail = None;
+            cx.notify();
+        }
+
+        cx.spawn(async move |app, cx| {
+            let result = cx
+                .background_spawn(async { updater::check_for_update() })
+                .await;
+            app.update(cx, move |app, cx| {
+                app.update_checking = false;
+                match result {
+                    Ok(Some(update)) => {
+                        if app.update_dismissed_version.as_deref() == Some(update.version.as_str())
+                        {
+                            if manual {
+                                app.status = format!("Draft {} is available", update.version);
+                                app.status_detail =
+                                    Some("Use Download Update to open the release".to_owned());
+                                app.update_dismissed_version = None;
+                                app.update_available = Some(update);
+                            }
+                        } else {
+                            app.status = format!("Draft {} is available", update.version);
+                            app.status_detail =
+                                Some("Use Download Update to open the release".to_owned());
+                            app.update_available = Some(update);
+                        }
+                        if manual {
+                            app.show_update_available_dialog(cx);
+                        }
+                    }
+                    Ok(None) => {
+                        if manual {
+                            app.status = "Draft is up to date".to_owned();
+                            app.status_detail =
+                                Some(format!("Current version {}", env!("CARGO_PKG_VERSION")));
+                            app.show_up_to_date_dialog();
+                        }
+                    }
+                    Err(err) => {
+                        if manual {
+                            app.status = "Could not check for updates".to_owned();
+                            app.status_detail = Some(err);
+                            if let Some(err) = app.status_detail.as_deref() {
+                                Self::show_update_check_failed_dialog(err);
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn new_file(&mut self, cx: &mut Context<Self>) {
@@ -770,6 +864,9 @@ impl Render for DraftApp {
             .on_action(cx.listener(Self::minimize_window_action))
             .on_action(cx.listener(Self::zoom_window_action))
             .on_action(cx.listener(Self::toggle_fullscreen_action))
+            .on_action(cx.listener(Self::check_for_updates_action))
+            .on_action(cx.listener(Self::open_update_download_action))
+            .on_action(cx.listener(Self::dismiss_update_banner_action))
             .child(titlebar(
                 title_label,
                 theme,
@@ -852,6 +949,16 @@ impl Render for DraftApp {
                         cx.listener(Self::new_tab_click),
                     )),
             )
+            .children(self.update_available.as_ref().map(|update| {
+                update_banner(
+                    theme,
+                    env!("CARGO_PKG_VERSION").to_owned(),
+                    update.version.clone(),
+                    cx.listener(Self::open_update_download_click),
+                    cx.listener(Self::dismiss_update_banner_click),
+                )
+                .into_any_element()
+            }))
             .child(
                 div()
                     .id("editor")
@@ -1099,6 +1206,33 @@ impl DraftApp {
         self.toggle_theme(cx);
     }
 
+    fn check_for_updates_action(
+        &mut self,
+        _: &CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_update_check_internal(true, cx);
+    }
+
+    fn open_update_download_action(
+        &mut self,
+        _: &OpenUpdateDownload,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_update_download(cx);
+    }
+
+    fn dismiss_update_banner_action(
+        &mut self,
+        _: &DismissUpdateBanner,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_update_banner(cx);
+    }
+
     fn new_file_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_menu_open = false;
         self.new_file(cx);
@@ -1174,6 +1308,100 @@ impl DraftApp {
     fn theme_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_menu_open = false;
         self.toggle_theme(cx);
+    }
+
+    fn open_update_download_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_update_download(cx);
+    }
+
+    fn dismiss_update_banner_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_update_banner(cx);
+    }
+
+    fn open_update_download(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = self.update_available.as_ref() else {
+            return;
+        };
+
+        match updater::open_update_url(&update.url) {
+            Ok(()) => {
+                self.status = format!("Opened Draft {} release", update.version);
+                self.status_detail = Some(update.url.clone());
+            }
+            Err(err) => {
+                self.status = "Could not open update URL".to_owned();
+                self.status_detail = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    fn show_update_available_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = self.update_available.as_ref() else {
+            return;
+        };
+
+        let result = MessageDialog::new()
+            .set_level(MessageLevel::Info)
+            .set_title("Update Available")
+            .set_description(format!(
+                "Current version: {}\nLatest version: {}\n\nDownload and open the release page now?",
+                env!("CARGO_PKG_VERSION"),
+                update.version
+            ))
+            .set_buttons(MessageButtons::YesNo)
+            .show();
+
+        if result == MessageDialogResult::Yes {
+            self.open_update_download(cx);
+        }
+    }
+
+    fn show_up_to_date_dialog(&self) {
+        MessageDialog::new()
+            .set_level(MessageLevel::Info)
+            .set_title("Draft Is Up to Date")
+            .set_description(format!(
+                "Draft {} is already the latest version.",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .show();
+    }
+
+    fn show_update_check_failed_dialog(err: &str) {
+        MessageDialog::new()
+            .set_level(MessageLevel::Error)
+            .set_title("Update Check Failed")
+            .set_description(err)
+            .show();
+    }
+
+    fn dismiss_update_banner(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = self.update_available.take() else {
+            return;
+        };
+
+        self.update_dismissed_version = Some(update.version.clone());
+        if let Err(err) =
+            app_paths::write_config_string(UPDATE_DISMISSED_FILE, update.version.as_bytes())
+        {
+            self.status = "Could not save update preference".to_owned();
+            self.status_detail = Some(err.to_string());
+        } else {
+            self.status = format!("Dismissed Draft {} update", update.version);
+            self.status_detail = None;
+        }
+        cx.notify();
     }
 
     fn editor_context_menu(
@@ -1428,7 +1656,11 @@ fn main() {
         cx.set_menus(vec![
             Menu {
                 name: "Draft".into(),
-                items: vec![MenuItem::action("Quit Draft", Quit)],
+                items: vec![
+                    MenuItem::action("Check for Updates", CheckForUpdates),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Draft", Quit),
+                ],
             },
             Menu {
                 name: "File".into(),

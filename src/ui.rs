@@ -234,6 +234,44 @@ pub(crate) fn context_menu(
         ))
 }
 
+pub(crate) fn update_banner(
+    theme: Theme,
+    current_version: String,
+    latest_version: String,
+    download_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    dismiss_listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("update-banner")
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.toolbar_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .child(div().flex_1().min_w(px(0.)).child(format!(
+            "Draft {latest_version} is available. You are running {current_version}."
+        )))
+        .child(banner_button(
+            "download-update",
+            "Download Update",
+            theme,
+            download_listener,
+        ))
+        .child(banner_button(
+            "dismiss-update",
+            "Later",
+            theme,
+            dismiss_listener,
+        ))
+}
+
 fn dropdown_label(label: &'static str, theme: Theme) -> impl IntoElement {
     div()
         .mt_1()
@@ -282,6 +320,29 @@ fn context_menu_item(
         .px_2()
         .py(px(4.))
         .rounded_sm()
+        .bg(rgb(theme.control_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .child(label)
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, listener)
+}
+
+fn banner_button(
+    id: &'static str,
+    label: &'static str,
+    theme: Theme,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_none()
+        .px_2()
+        .py(px(3.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme.control_border))
         .bg(rgb(theme.control_bg))
         .text_color(rgb(theme.text))
         .font_family("Menlo")
