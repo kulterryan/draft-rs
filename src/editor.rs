@@ -10,8 +10,9 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Backspace, Copy, Cut, Delete, Down, DraftApp, End, Enter, Home, Left, PageDown, PageUp, Paste,
-    Redo, Right, ScrollbarDragState, SelectAll, SelectLeft, SelectRight, Undo, UndoState, Up,
+    Backspace, Copy, Cut, Delete, DocumentEnd, DocumentStart, Down, DraftApp, End, Enter, Home,
+    Left, PageDown, PageUp, Paste, Redo, Right, ScrollbarDragState, SelectAll, SelectDocumentEnd,
+    SelectDocumentStart, SelectDown, SelectLeft, SelectRight, SelectUp, Undo, UndoState, Up,
 };
 
 mod editing;

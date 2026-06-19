@@ -33,6 +33,14 @@ impl DraftApp {
         self.move_vertical(1, false, cx);
     }
 
+    pub(crate) fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(-1, true, cx);
+    }
+
+    pub(crate) fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(1, true, cx);
+    }
+
     pub(crate) fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
         self.move_vertical(-self.page_line_count(), false, cx);
     }
@@ -51,6 +59,37 @@ impl DraftApp {
             .current_line_range()
             .map_or(self.content.len(), |line| line.end);
         self.move_to(offset, cx);
+    }
+
+    pub(crate) fn document_start(
+        &mut self,
+        _: &DocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to(0, cx);
+    }
+
+    pub(crate) fn document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
+    }
+
+    pub(crate) fn select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(0, cx);
+    }
+
+    pub(crate) fn select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(self.content.len(), cx);
     }
 
     pub(crate) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -91,17 +130,21 @@ impl DraftApp {
             (line_index + line_delta).min(self.last_lines.len().saturating_sub(1))
         };
 
-        if target_index == line_index {
-            return;
-        }
-
         let current_line = &self.last_lines[line_index];
         let line_height = self.line_height();
         let x = self
             .preferred_x
             .unwrap_or_else(|| x_for_offset(current_line, cursor, line_height));
-        let target_line = &self.last_lines[target_index];
-        let offset = offset_for_visual_x(target_line, x, line_height);
+        let offset = if target_index == line_index {
+            if direction < 0 {
+                0
+            } else {
+                self.content.len()
+            }
+        } else {
+            let target_line = &self.last_lines[target_index];
+            offset_for_visual_x(target_line, x, line_height)
+        };
         self.preferred_x = Some(x);
 
         if selecting {

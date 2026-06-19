@@ -77,8 +77,14 @@ actions!(
         Down,
         Home,
         End,
+        DocumentStart,
+        DocumentEnd,
         SelectLeft,
         SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         SelectAll,
         Undo,
         Redo,
@@ -1011,8 +1017,14 @@ impl Render for DraftApp {
                             .on_action(cx.listener(Self::page_down))
                             .on_action(cx.listener(Self::home))
                             .on_action(cx.listener(Self::end))
+                            .on_action(cx.listener(Self::document_start))
+                            .on_action(cx.listener(Self::document_end))
                             .on_action(cx.listener(Self::select_left))
                             .on_action(cx.listener(Self::select_right))
+                            .on_action(cx.listener(Self::select_up))
+                            .on_action(cx.listener(Self::select_down))
+                            .on_action(cx.listener(Self::select_document_start))
+                            .on_action(cx.listener(Self::select_document_end))
                             .on_action(cx.listener(Self::select_all))
                             .on_action(cx.listener(Self::paste))
                             .on_action(cx.listener(Self::copy))
@@ -1636,8 +1648,16 @@ fn main() {
             KeyBinding::new("pagedown", PageDown, None),
             KeyBinding::new("home", Home, None),
             KeyBinding::new("end", End, None),
+            KeyBinding::new("cmd-left", Home, None),
+            KeyBinding::new("cmd-right", End, None),
+            KeyBinding::new("cmd-up", DocumentStart, None),
+            KeyBinding::new("cmd-down", DocumentEnd, None),
             KeyBinding::new("shift-left", SelectLeft, None),
             KeyBinding::new("shift-right", SelectRight, None),
+            KeyBinding::new("shift-up", SelectUp, None),
+            KeyBinding::new("shift-down", SelectDown, None),
+            KeyBinding::new("cmd-shift-up", SelectDocumentStart, None),
+            KeyBinding::new("cmd-shift-down", SelectDocumentEnd, None),
             KeyBinding::new("cmd-a", SelectAll, None),
             KeyBinding::new("cmd-v", Paste, None),
             KeyBinding::new("cmd-c", Copy, None),
