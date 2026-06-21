@@ -63,9 +63,9 @@ Useful local verification commands:
 
 ```sh
 cargo fmt --check
-cargo test
-cargo metadata --locked --no-deps
-cargo build
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked
 ```
 
 ## Release Build
@@ -102,9 +102,13 @@ Session state uses `notes-session` as a manifest and stores recoverable draft co
 
 ## Dependencies
 
-- `gpui`
-- `rfd`
-- `unicode-segmentation`
+- `gpui` — UI framework
+- `open` — opens URLs in the default browser
+- `rfd` — native file dialogs
+- `semver` — version parsing for update checks
+- `serde` — serialization/deserialization for persisted settings
+- `unicode-segmentation` — grapheme-aware cursor movement and deletion
+- `ureq` — HTTP client used for the optional release update check
 
 See [docs/dependencies.md](docs/dependencies.md) for the vendored `block` compatibility patch.
 

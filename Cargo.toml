@@ -23,7 +23,7 @@ name = "Draft"
 identifier = "com.kulterryan.draft"
 icon = ["assets/logo.icns"]
 version = "0.1.0"
-copyright = "Copyright (c) 2026 Ryan Kulter"
+copyright = "Copyright (c) 2026 Aryan Chaurasia"
 category = "public.app-category.productivity"
 short_description = "A minimal macOS text editor"
 # osx_document_types is not parsed by cargo-bundle 0.11.0; use osx_info_plist_exts instead.

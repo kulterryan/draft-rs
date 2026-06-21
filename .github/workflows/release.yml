@@ -24,13 +24,22 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check (all targets)
+        run: cargo check --locked --all-targets
+
+      - name: Clippy (all targets, all features)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
       - name: Install cargo-bundle
         # cargo-bundle 0.11.0 is the latest stable release as of 2026-06.
         # Pin the version so CI does not silently pick up a breaking update.
         run: cargo install cargo-bundle --version 0.11.0 --locked
-
-      - name: Test
-        run: cargo test --locked
 
       - name: Bundle
         env:

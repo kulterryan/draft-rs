@@ -22,9 +22,9 @@ Run the checks that match your change before opening a PR:
 
 ```sh
 cargo fmt --check
-cargo test
-cargo metadata --locked --no-deps
-cargo build
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked
 ```
 
 For bundle-related changes, also run:
