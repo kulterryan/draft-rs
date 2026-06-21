@@ -36,6 +36,10 @@ pub(crate) fn toolbar_button(
         .on_mouse_down(MouseButton::Left, listener)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Menu builder wires many independent GPUI event listeners from the app shell."
+)]
 pub(crate) fn settings_dropdown(
     theme: Theme,
     dark_mode: bool,
@@ -174,6 +178,10 @@ pub(crate) fn settings_dropdown(
         ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Context menu builder accepts one callback per editor action."
+)]
 pub(crate) fn context_menu(
     theme: Theme,
     position: Point<Pixels>,
@@ -361,6 +369,10 @@ fn icon_element(path: &'static str, color: u32, size: Pixels) -> impl IntoElemen
         .flex_none()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tab UI needs separate render state plus switch and close callbacks."
+)]
 pub(crate) fn tab_button(
     idx: usize,
     title: String,

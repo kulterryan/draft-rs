@@ -37,6 +37,23 @@ use view_settings::{read_view_settings, write_view_settings, ViewSettings};
 const UPDATE_DISMISSED_FILE: &str = "update-dismissed";
 const LEGACY_UPDATE_DISMISSED_FILE: &str = ".draft-update-dismissed";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DirtyCloseDecision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+fn dirty_close_decision(result: &MessageDialogResult) -> DirtyCloseDecision {
+    match result {
+        MessageDialogResult::Yes => DirtyCloseDecision::Save,
+        MessageDialogResult::No => DirtyCloseDecision::Discard,
+        MessageDialogResult::Custom(value) if value == "Save" => DirtyCloseDecision::Save,
+        MessageDialogResult::Custom(value) if value == "Discard" => DirtyCloseDecision::Discard,
+        _ => DirtyCloseDecision::Cancel,
+    }
+}
+
 actions!(
     draft,
     [
@@ -265,7 +282,9 @@ impl DraftApp {
             app.status_detail = None;
         }
 
-        app.start_update_check(cx);
+        if updater::updates_enabled() {
+            app.start_update_check(cx);
+        }
 
         app
     }
@@ -275,6 +294,17 @@ impl DraftApp {
     }
 
     fn start_update_check_internal(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if !updater::updates_enabled() {
+            if manual {
+                self.status = "Updates are not enabled for this build".to_owned();
+                self.status_detail =
+                    Some("Build with DRAFT_ENABLE_UPDATES=1 to enable update checks".to_owned());
+                Self::show_updates_disabled_dialog();
+                cx.notify();
+            }
+            return;
+        }
+
         if self.update_checking {
             if manual {
                 self.status = "Already checking for updates".to_owned();
@@ -560,6 +590,72 @@ impl DraftApp {
         cx.notify();
     }
 
+    fn close_tab_with_dirty_guard(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+
+        self.store_active();
+        if !self.tabs[idx].dirty {
+            self.close_tab(idx, cx);
+            return;
+        }
+
+        match Self::confirm_dirty_tab_close(&self.tabs[idx]) {
+            DirtyCloseDecision::Save => self.save_dirty_tab_before_close(idx, cx),
+            DirtyCloseDecision::Discard => self.close_tab(idx, cx),
+            DirtyCloseDecision::Cancel => {
+                self.status = "Close tab cancelled".to_owned();
+                self.status_detail = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_dirty_tab_close(tab: &DocumentState) -> DirtyCloseDecision {
+        let name = tab
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned());
+
+        let result = MessageDialog::new()
+            .set_level(MessageLevel::Warning)
+            .set_title("Unsaved Changes")
+            .set_description(format!("Save changes to {name} before closing this tab?"))
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Save".to_owned(),
+                "Discard".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .show();
+
+        dirty_close_decision(&result)
+    }
+
+    fn save_dirty_tab_before_close(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let original_active = self.active_tab;
+        if idx != original_active {
+            self.switch_tab(idx, cx);
+        }
+
+        let saved = self.save_file(cx);
+        if saved && !self.dirty {
+            if idx != original_active {
+                self.switch_tab(original_active, cx);
+            }
+            self.close_tab(idx, cx);
+        } else {
+            if idx != original_active && original_active < self.tabs.len() {
+                self.switch_tab(original_active, cx);
+            }
+            self.status = "Tab left open".to_owned();
+            self.status_detail = Some("Save did not complete".to_owned());
+            cx.notify();
+        }
+    }
+
     fn next_tab(&mut self, cx: &mut Context<Self>) {
         if self.tabs.len() > 1 {
             self.switch_tab((self.active_tab + 1) % self.tabs.len(), cx);
@@ -624,22 +720,29 @@ impl DraftApp {
         }
     }
 
-    fn save_file(&mut self, cx: &mut Context<Self>) {
-        match self.path.clone() {
+    fn save_file(&mut self, cx: &mut Context<Self>) -> bool {
+        let saved = match self.path.clone() {
             Some(path) => self.write_to_path(path),
             None => self.save_file_as(cx),
-        }
+        };
         cx.notify();
+        saved
     }
 
-    fn save_file_as(&mut self, cx: &mut Context<Self>) {
+    fn save_file_as(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(self.default_save_file_name())
             .save_file()
             .map(Self::with_default_text_extension)
         {
-            self.write_to_path(path);
+            let saved = self.write_to_path(path);
             cx.notify();
+            saved
+        } else {
+            self.status = "Save cancelled".to_owned();
+            self.status_detail = None;
+            cx.notify();
+            false
         }
     }
 
@@ -658,7 +761,7 @@ impl DraftApp {
         path
     }
 
-    fn write_to_path(&mut self, path: PathBuf) {
+    fn write_to_path(&mut self, path: PathBuf) -> bool {
         match std::fs::write(&path, &self.content) {
             Ok(()) => {
                 self.path = Some(path.clone());
@@ -668,10 +771,12 @@ impl DraftApp {
                 self.status_detail = Some(path.display().to_string());
                 write_last_path(&path);
                 self.persist_session();
+                true
             }
             Err(err) => {
                 self.status = format!("Failed to save {}: {err}", Self::path_file_name(&path));
                 self.status_detail = Some(path.display().to_string());
+                false
             }
         }
     }
@@ -942,7 +1047,7 @@ impl Render for DraftApp {
                                     }),
                                     cx.listener(move |app, _: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
-                                        app.close_tab(i, cx);
+                                        app.close_tab_with_dirty_guard(i, cx);
                                     }),
                                 )
                             })),
@@ -1114,7 +1219,7 @@ impl DraftApp {
     }
 
     fn close_tab_action(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.active_tab, cx);
+        self.close_tab_with_dirty_guard(self.active_tab, cx);
     }
 
     fn close_window_action(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
@@ -1277,7 +1382,7 @@ impl DraftApp {
         cx: &mut Context<Self>,
     ) {
         self.settings_menu_open = false;
-        self.close_tab(self.active_tab, cx);
+        self.close_tab_with_dirty_guard(self.active_tab, cx);
     }
 
     fn next_tab_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1398,6 +1503,16 @@ impl DraftApp {
             .show();
     }
 
+    fn show_updates_disabled_dialog() {
+        MessageDialog::new()
+            .set_level(MessageLevel::Info)
+            .set_title("Updates Not Enabled")
+            .set_description(
+                "This build was not configured to check for updates. Build with DRAFT_ENABLE_UPDATES=1 to enable update checks.",
+            )
+            .show();
+    }
+
     fn dismiss_update_banner(&mut self, cx: &mut Context<Self>) {
         let Some(update) = self.update_available.take() else {
             return;
@@ -1513,7 +1628,6 @@ fn open_draft_window(cx: &mut App) -> WindowHandle<DraftApp> {
                         x: px(12.),
                         y: px(12.),
                     }),
-                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -1790,7 +1904,8 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::file_url_to_path;
+    use super::{dirty_close_decision, file_url_to_path, DirtyCloseDecision};
+    use rfd::MessageDialogResult;
     use std::path::PathBuf;
 
     #[test]
@@ -1818,5 +1933,33 @@ mod tests {
     fn rejects_invalid_percent_encoding() {
         assert_eq!(file_url_to_path("file:///Users/me/bad%ZZ.md"), None);
         assert_eq!(file_url_to_path("file:///Users/me/bad%.md"), None);
+    }
+
+    #[test]
+    fn maps_dirty_close_dialog_results_to_decisions() {
+        assert_eq!(
+            dirty_close_decision(&MessageDialogResult::Custom("Save".to_owned())),
+            DirtyCloseDecision::Save
+        );
+        assert_eq!(
+            dirty_close_decision(&MessageDialogResult::Custom("Discard".to_owned())),
+            DirtyCloseDecision::Discard
+        );
+        assert_eq!(
+            dirty_close_decision(&MessageDialogResult::Cancel),
+            DirtyCloseDecision::Cancel
+        );
+    }
+
+    #[test]
+    fn maps_fallback_dirty_close_dialog_results_to_decisions() {
+        assert_eq!(
+            dirty_close_decision(&MessageDialogResult::Yes),
+            DirtyCloseDecision::Save
+        );
+        assert_eq!(
+            dirty_close_decision(&MessageDialogResult::No),
+            DirtyCloseDecision::Discard
+        );
     }
 }

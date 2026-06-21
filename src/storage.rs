@@ -176,7 +176,7 @@ fn encode_field(value: &str) -> String {
 }
 
 fn decode_field(value: &str) -> Option<String> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return None;
     }
 

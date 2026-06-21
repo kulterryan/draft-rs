@@ -2,11 +2,8 @@ name: Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,20 +16,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-bundle
-        run: cargo install cargo-bundle
+        # cargo-bundle 0.11.0 is the latest stable release as of 2026-06.
+        # Pin the version so CI does not silently pick up a breaking update.
+        run: cargo install cargo-bundle --version 0.11.0 --locked
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Bundle
         env:
           DRAFT_BUILD_SHA: ${{ github.sha }}
           DRAFT_UPDATE_REPO: ${{ github.repository }}
-        run: cargo bundle --release
+          DRAFT_ENABLE_UPDATES: "1"
+        run: cargo bundle --release --locked
 
       - name: Zip app
         run: ditto -c -k --sequesterRsrc --keepParent target/release/bundle/osx/Draft.app Draft-macos.zip
@@ -42,17 +47,6 @@ jobs:
         with:
           name: Draft-macos
           path: Draft-macos.zip
-
-      - name: Create main GitHub Release
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: main-${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          make_latest: true
-          draft: false
-          prerelease: false
-          files: Draft-macos.zip
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

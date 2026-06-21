@@ -57,11 +57,28 @@ A minimal macOS text editor built with Rust and `gpui`.
 cargo run
 ```
 
+## Development
+
+Useful local verification commands:
+
+```sh
+cargo fmt --check
+cargo test
+cargo metadata --locked --no-deps
+cargo build
+```
+
 ## Release Build
 
 ```sh
 cargo build --release
 ```
+
+Release/update builds can embed update metadata at compile time:
+
+- `DRAFT_UPDATE_REPO`: GitHub repository used for release update checks, for example `kulterryan/draft-rs`
+- `DRAFT_BUILD_SHA`: commit SHA for the build
+- `DRAFT_ENABLE_UPDATES`: non-empty value enables update checks at compile time; the release workflow sets this to `"1"` so that distributed builds perform update checks
 
 ## macOS App Bundle
 
@@ -88,3 +105,16 @@ Session state uses `notes-session` as a manifest and stores recoverable draft co
 - `gpui`
 - `rfd`
 - `unicode-segmentation`
+
+See [docs/dependencies.md](docs/dependencies.md) for the vendored `block` compatibility patch.
+
+## Project Docs
+
+- [Contributing](CONTRIBUTING.md)
+- [Security](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Changelog](CHANGELOG.md)
+
+## License
+
+Draft is licensed under the [MIT License](LICENSE).

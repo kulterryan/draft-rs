@@ -2,6 +2,10 @@ use gpui::{div, prelude::*, px, rgb, Context, Render, Window};
 
 use crate::theme::Theme;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Footer rendering receives independent status fields from the app state."
+)]
 pub(crate) fn footer(
     theme: Theme,
     status_name: String,

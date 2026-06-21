@@ -3,6 +3,10 @@ use serde::Deserialize;
 
 const DEFAULT_UPDATE_REPO: &str = "kulterryan/draft-rs";
 
+pub(crate) fn updates_enabled() -> bool {
+    option_env!("DRAFT_ENABLE_UPDATES").is_some_and(|value| !value.is_empty())
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct UpdateInfo {
     pub(crate) version: String,
@@ -19,6 +23,10 @@ struct GitHubRelease {
 }
 
 pub(crate) fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    if !updates_enabled() {
+        return Ok(None);
+    }
+
     let repo = match option_env!("DRAFT_UPDATE_REPO").filter(|repo| !repo.is_empty()) {
         Some(repo) => repo,
         None => DEFAULT_UPDATE_REPO,
@@ -90,4 +98,17 @@ pub(crate) fn check_for_update() -> Result<Option<UpdateInfo>, String> {
 
 pub(crate) fn open_update_url(url: &str) -> Result<(), String> {
     open::that_detached(url).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::updates_enabled;
+
+    #[test]
+    fn updates_enabled_matches_compile_time_env() {
+        assert_eq!(
+            updates_enabled(),
+            option_env!("DRAFT_ENABLE_UPDATES").is_some_and(|value| !value.is_empty())
+        );
+    }
 }

@@ -2,6 +2,12 @@
 name = "Draft"
 version = "0.1.0"
 edition = "2021"
+description = "A minimal macOS text editor built with Rust and gpui."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/kulterryan/draft-rs"
+keywords = ["macos", "editor", "text-editor", "gpui"]
+categories = ["gui", "text-editors"]
 
 [dependencies]
 gpui = "0.2.2"
