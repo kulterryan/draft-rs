@@ -2,6 +2,7 @@ mod app_paths;
 mod assets;
 mod editor;
 mod footer;
+mod search_input;
 mod storage;
 mod theme;
 mod ui;
@@ -17,11 +18,12 @@ use std::{
 
 use editor::{DragSelectionMode, EditorElement};
 use footer::footer;
+use search_input::SearchInput;
 
 use assets::EmbeddedAssets;
 use gpui::{
     actions, div, prelude::*, px, rgb, size, App, AppContext, Application, AsyncApp, Bounds,
-    Context, CursorStyle, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton,
+    Context, CursorStyle, Entity, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton,
     MouseDownEvent, OsAction, Pixels, Point, Render, TitlebarOptions, Window, WindowBounds,
     WindowHandle, WindowOptions,
 };
@@ -82,6 +84,13 @@ actions!(
         ToggleFooterLineNumber,
         ToggleAutosaveEdits,
         ToggleTheme,
+        OpenFind,
+        OpenReplace,
+        CloseFind,
+        FindNext,
+        FindPrevious,
+        ReplaceCurrent,
+        ReplaceAll,
         CheckForUpdates,
         OpenUpdateDownload,
         DismissUpdateBanner,
@@ -177,6 +186,10 @@ struct DraftApp {
     update_dismissed_version: Option<String>,
     settings_menu_open: bool,
     context_menu_position: Option<Point<Pixels>>,
+    find_bar_open: bool,
+    replace_bar_open: bool,
+    find_input: Entity<SearchInput>,
+    replace_input: Entity<SearchInput>,
 }
 
 impl DraftApp {
@@ -222,6 +235,10 @@ impl DraftApp {
             .filter(|version| !version.is_empty()),
             settings_menu_open: false,
             context_menu_position: None,
+            find_bar_open: false,
+            replace_bar_open: false,
+            find_input: cx.new(|cx| SearchInput::new("Find", cx)),
+            replace_input: cx.new(|cx| SearchInput::new("Replace", cx)),
         };
 
         let mut session_error = None;
@@ -978,6 +995,13 @@ impl Render for DraftApp {
             .on_action(cx.listener(Self::check_for_updates_action))
             .on_action(cx.listener(Self::open_update_download_action))
             .on_action(cx.listener(Self::dismiss_update_banner_action))
+            .on_action(cx.listener(Self::open_find_action))
+            .on_action(cx.listener(Self::open_replace_action))
+            .on_action(cx.listener(Self::close_find_action))
+            .on_action(cx.listener(Self::find_next_action))
+            .on_action(cx.listener(Self::find_previous_action))
+            .on_action(cx.listener(Self::replace_current_action))
+            .on_action(cx.listener(Self::replace_all_action))
             .child(titlebar(
                 title_label,
                 theme,
@@ -1069,6 +1093,76 @@ impl Render for DraftApp {
                     cx.listener(Self::dismiss_update_banner_click),
                 )
                 .into_any_element()
+            }))
+            .children(self.find_bar_open.then(|| {
+                let query = self.find_input.read(cx).text();
+                let match_label = self.search_match_label(&query);
+                div()
+                    .id("find-replace-bar")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.toolbar_bg))
+                    .font_family("Menlo")
+                    .text_size(px(12.))
+                    .child(div().text_color(rgb(theme.muted_text)).child("Find"))
+                    .child(search_field("find-field", self.find_input.clone(), theme))
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .text_color(rgb(theme.muted_text))
+                            .child(match_label),
+                    )
+                    .child(search_bar_button(
+                        "find-previous",
+                        "Previous",
+                        theme,
+                        cx.listener(Self::find_previous_click),
+                    ))
+                    .child(search_bar_button(
+                        "find-next",
+                        "Next",
+                        theme,
+                        cx.listener(Self::find_next_click),
+                    ))
+                    .children(self.replace_bar_open.then(|| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_color(rgb(theme.muted_text)).child("Replace"))
+                            .child(search_field(
+                                "replace-field",
+                                self.replace_input.clone(),
+                                theme,
+                            ))
+                            .child(search_bar_button(
+                                "replace-current",
+                                "Replace",
+                                theme,
+                                cx.listener(Self::replace_current_click),
+                            ))
+                            .child(search_bar_button(
+                                "replace-all",
+                                "All",
+                                theme,
+                                cx.listener(Self::replace_all_click),
+                            ))
+                    }))
+                    .child(div().flex_1())
+                    .child(search_bar_button(
+                        "close-find",
+                        "Close",
+                        theme,
+                        cx.listener(Self::close_find_click),
+                    ))
+                    .into_any_element()
             }))
             .child(
                 div()
@@ -1323,6 +1417,65 @@ impl DraftApp {
         self.toggle_theme(cx);
     }
 
+    fn open_find_action(&mut self, _: &OpenFind, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find_bar(false, window, cx);
+    }
+
+    fn open_replace_action(
+        &mut self,
+        _: &OpenReplace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find_bar(true, window, cx);
+    }
+
+    fn close_find_action(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_find_bar(window, cx);
+    }
+
+    fn find_next_action(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar_open {
+            self.find_next(cx);
+        } else {
+            self.open_find_bar(false, window, cx);
+        }
+    }
+
+    fn find_previous_action(
+        &mut self,
+        _: &FindPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar_open {
+            self.find_previous(cx);
+        } else {
+            self.open_find_bar(false, window, cx);
+        }
+    }
+
+    fn replace_current_action(
+        &mut self,
+        _: &ReplaceCurrent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar_open {
+            self.replace_current(cx);
+        } else {
+            self.open_find_bar(true, window, cx);
+        }
+    }
+
+    fn replace_all_action(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar_open {
+            self.replace_all(cx);
+        } else {
+            self.open_find_bar(true, window, cx);
+        }
+    }
+
     fn check_for_updates_action(
         &mut self,
         _: &CheckForUpdates,
@@ -1425,6 +1578,264 @@ impl DraftApp {
     fn theme_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_menu_open = false;
         self.toggle_theme(cx);
+    }
+
+    fn find_next_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.find_next(cx);
+    }
+
+    fn find_previous_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.find_previous(cx);
+    }
+
+    fn replace_current_click(
+        &mut self,
+        _: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_current(cx);
+    }
+
+    fn replace_all_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.replace_all(cx);
+    }
+
+    fn close_find_click(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_find_bar(window, cx);
+    }
+
+    fn open_find_bar(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_bar_open = true;
+        self.replace_bar_open |= replace;
+        self.settings_menu_open = false;
+        self.context_menu_position = None;
+
+        if !self.selected_range.is_empty() {
+            let selected = self.content[self.selected_range.clone()].to_string();
+            self.find_input
+                .update(cx, |input, cx| input.set_text(selected, cx));
+        } else {
+            self.find_input.update(cx, |input, cx| input.select_all(cx));
+        }
+
+        let focus = self.find_input.read(cx).focus_handle(cx);
+        window.focus(&focus);
+        cx.notify();
+    }
+
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.find_bar_open {
+            return;
+        }
+
+        self.find_bar_open = false;
+        self.replace_bar_open = false;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn find_query(&self, cx: &App) -> String {
+        self.find_input.read(cx).text()
+    }
+
+    fn replacement_text(&self, cx: &App) -> String {
+        self.replace_input.read(cx).text()
+    }
+
+    fn current_selection_matches(&self, query: &str) -> bool {
+        !query.is_empty() && self.content.get(self.selected_range.clone()) == Some(query)
+    }
+
+    fn next_match_from(&self, query: &str, start: usize) -> Option<Range<usize>> {
+        if query.is_empty() {
+            return None;
+        }
+
+        self.content[start..]
+            .find(query)
+            .map(|idx| start + idx..start + idx + query.len())
+            .or_else(|| {
+                self.content[..start]
+                    .find(query)
+                    .map(|idx| idx..idx + query.len())
+            })
+    }
+
+    fn previous_match_from(&self, query: &str, start: usize) -> Option<Range<usize>> {
+        if query.is_empty() {
+            return None;
+        }
+
+        self.content[..start]
+            .rfind(query)
+            .map(|idx| idx..idx + query.len())
+            .or_else(|| {
+                self.content[start..]
+                    .rfind(query)
+                    .map(|idx| start + idx..start + idx + query.len())
+            })
+    }
+
+    fn select_search_match(&mut self, query: &str, range: Range<usize>, cx: &mut Context<Self>) {
+        self.select_range(range, cx);
+        self.status = self.search_match_label(query);
+        self.status_detail = Some(format!("Find: {query}"));
+        cx.notify();
+    }
+
+    fn find_next_from(&mut self, query: &str, start: usize, cx: &mut Context<Self>) -> bool {
+        let Some(range) = self.next_match_from(query, start) else {
+            self.status = if query.is_empty() {
+                "Enter text to find".to_owned()
+            } else {
+                format!("No matches for {query}")
+            };
+            self.status_detail = None;
+            cx.notify();
+            return false;
+        };
+
+        self.select_search_match(query, range, cx);
+        true
+    }
+
+    fn find_next(&mut self, cx: &mut Context<Self>) -> bool {
+        let query = self.find_query(cx);
+        let start = if self.current_selection_matches(&query) {
+            self.selected_range.end
+        } else {
+            self.cursor_offset()
+        };
+        self.find_next_from(&query, start, cx)
+    }
+
+    fn find_previous(&mut self, cx: &mut Context<Self>) -> bool {
+        let query = self.find_query(cx);
+        let start = if self.current_selection_matches(&query) {
+            self.selected_range.start
+        } else {
+            self.cursor_offset()
+        };
+        let Some(range) = self.previous_match_from(&query, start) else {
+            self.status = if query.is_empty() {
+                "Enter text to find".to_owned()
+            } else {
+                format!("No matches for {query}")
+            };
+            self.status_detail = None;
+            cx.notify();
+            return false;
+        };
+
+        self.select_search_match(&query, range, cx);
+        true
+    }
+
+    fn replace_current(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_query(cx);
+        if query.is_empty() {
+            self.status = "Enter text to replace".to_owned();
+            self.status_detail = None;
+            cx.notify();
+            return;
+        }
+
+        if !self.current_selection_matches(&query) {
+            self.find_next_from(&query, self.cursor_offset(), cx);
+            return;
+        }
+
+        let replacement = self.replacement_text(cx);
+        let range = self.selected_range.clone();
+        let search_start = range.start + replacement.len();
+        if self.content.get(range.clone()) != Some(replacement.as_str()) {
+            self.push_undo_for_replacement(&range, &replacement);
+            self.content =
+                self.content[..range.start].to_owned() + &replacement + &self.content[range.end..];
+            self.selected_range = search_start..search_start;
+            self.selection_reversed = false;
+            self.marked_range = None;
+            self.dirty = true;
+            self.preferred_x = None;
+            self.document_did_change();
+        }
+
+        if !self.find_next_from(&query, search_start.min(self.content.len()), cx) {
+            self.status = "Replaced 1 match".to_owned();
+            self.status_detail = None;
+            cx.notify();
+        }
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_query(cx);
+        if query.is_empty() {
+            self.status = "Enter text to replace".to_owned();
+            self.status_detail = None;
+            cx.notify();
+            return;
+        }
+
+        let replacement = self.replacement_text(cx);
+        let count = self.content.matches(&query).count();
+        if count == 0 {
+            self.status = format!("No matches for {query}");
+            self.status_detail = None;
+            cx.notify();
+            return;
+        }
+
+        let new_content = self.content.replace(&query, &replacement);
+        if new_content == self.content {
+            self.status = "No replacement changes needed".to_owned();
+            self.status_detail = None;
+            cx.notify();
+            return;
+        }
+
+        let full_range = 0..self.content.len();
+        self.push_undo_for_replacement(&full_range, &new_content);
+        self.content = new_content;
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.dirty = true;
+        self.preferred_x = None;
+        self.ensure_cursor_visible();
+        self.document_did_change();
+        self.status = format!(
+            "Replaced {count} match{}",
+            if count == 1 { "" } else { "es" }
+        );
+        self.status_detail = None;
+        cx.notify();
+    }
+
+    fn search_match_label(&self, query: &str) -> String {
+        if query.is_empty() {
+            return "No query".to_owned();
+        }
+
+        let count = self.content.matches(query).count();
+        if count == 0 {
+            return "No matches".to_owned();
+        }
+
+        if self.current_selection_matches(query) {
+            let current = self.content[..self.selected_range.start]
+                .matches(query)
+                .count()
+                + 1;
+            format!("{current}/{count}")
+        } else {
+            format!("{count} match{}", if count == 1 { "" } else { "es" })
+        }
     }
 
     fn open_update_download_click(
@@ -1615,6 +2026,44 @@ impl Focusable for DraftApp {
     }
 }
 
+fn search_field(id: &'static str, input: Entity<SearchInput>, theme: Theme) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(180.))
+        .h(px(26.))
+        .px_2()
+        .py(px(3.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .rounded_sm()
+        .bg(rgb(theme.editor_bg))
+        .text_color(rgb(theme.text))
+        .child(input)
+}
+
+fn search_bar_button(
+    id: &'static str,
+    label: &'static str,
+    theme: Theme,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_none()
+        .px_2()
+        .py(px(3.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.control_bg))
+        .text_color(rgb(theme.text))
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .child(label)
+        .hover(move |style| style.bg(rgb(theme.control_hover)).cursor_pointer())
+        .on_mouse_down(MouseButton::Left, listener)
+}
+
 fn open_draft_window(cx: &mut App) -> WindowHandle<DraftApp> {
     let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
     let window = cx
@@ -1751,6 +2200,13 @@ fn main() {
             KeyBinding::new("cmd-o", OpenFile, None),
             KeyBinding::new("cmd-s", SaveFile, None),
             KeyBinding::new("cmd-shift-s", SaveFileAs, None),
+            KeyBinding::new("cmd-f", OpenFind, None),
+            KeyBinding::new("cmd-alt-f", OpenReplace, None),
+            KeyBinding::new("cmd-g", FindNext, None),
+            KeyBinding::new("cmd-shift-g", FindPrevious, None),
+            KeyBinding::new("enter", FindNext, Some("SearchInput")),
+            KeyBinding::new("cmd-enter", ReplaceCurrent, Some("SearchInput")),
+            KeyBinding::new("escape", CloseFind, None),
             KeyBinding::new("enter", Enter, None),
             KeyBinding::new("backspace", Backspace, None),
             KeyBinding::new("delete", Delete, None),
@@ -1842,6 +2298,13 @@ fn main() {
                     MenuItem::os_action("Copy", Copy, OsAction::Copy),
                     MenuItem::os_action("Paste", Paste, OsAction::Paste),
                     MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                    MenuItem::separator(),
+                    MenuItem::action("Find", OpenFind),
+                    MenuItem::action("Find Next", FindNext),
+                    MenuItem::action("Find Previous", FindPrevious),
+                    MenuItem::action("Find and Replace", OpenReplace),
+                    MenuItem::action("Replace", ReplaceCurrent),
+                    MenuItem::action("Replace All", ReplaceAll),
                 ],
             },
         ]);
