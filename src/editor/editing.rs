@@ -21,7 +21,7 @@ impl DraftApp {
         }
     }
 
-    pub(super) fn push_undo_for_replacement(&mut self, range: &Range<usize>, new_text: &str) {
+    pub(crate) fn push_undo_for_replacement(&mut self, range: &Range<usize>, new_text: &str) {
         if self.content.get(range.clone()) != Some(new_text) {
             self.undo_stack.push(self.undo_snapshot());
             self.redo_stack.clear();

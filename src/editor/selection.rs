@@ -77,7 +77,7 @@ impl DraftApp {
         self.selection_display_state() != before
     }
 
-    pub(super) fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> bool {
         self.set_selected_range(range, false, cx)
     }
 

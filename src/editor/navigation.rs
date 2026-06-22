@@ -97,7 +97,7 @@ impl DraftApp {
         self.select_to(self.content.len(), cx);
     }
 
-    pub(super) fn ensure_cursor_visible(&mut self) {
+    pub(crate) fn ensure_cursor_visible(&mut self) {
         let (Some(bounds), false) = (self.last_bounds.as_ref(), self.last_lines.is_empty()) else {
             return;
         };
