@@ -166,11 +166,26 @@ impl SearchInput {
     }
 
     fn cursor_offset(&self) -> usize {
-        if self.selection_reversed {
+        let offset = if self.selection_reversed {
             self.selected_range.start
         } else {
             self.selected_range.end
+        };
+        self.clamp_to_boundary(offset)
+    }
+
+    fn clamp_to_boundary(&self, offset: usize) -> usize {
+        if offset >= self.content.len() || self.content.is_char_boundary(offset) {
+            offset.min(self.content.len())
+        } else {
+            self.previous_boundary(offset)
         }
+    }
+
+    fn clamp_range(&self, range: Range<usize>) -> Range<usize> {
+        let start = self.clamp_to_boundary(range.start);
+        let end = self.clamp_to_boundary(range.end).max(start);
+        start..end
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -262,7 +277,7 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.clamp_range(self.range_from_utf16(&range_utf16));
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
     }
@@ -274,7 +289,7 @@ impl EntityInputHandler for SearchInput {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selected_range),
+            range: self.range_to_utf16(&self.clamp_range(self.selected_range.clone())),
             reversed: self.selection_reversed,
         })
     }
@@ -286,7 +301,7 @@ impl EntityInputHandler for SearchInput {
     ) -> Option<Range<usize>> {
         self.marked_range
             .as_ref()
-            .map(|range| self.range_to_utf16(range))
+            .map(|range| self.range_to_utf16(&self.clamp_range(range.clone())))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -305,6 +320,7 @@ impl EntityInputHandler for SearchInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.clamp_range(range);
 
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -328,6 +344,7 @@ impl EntityInputHandler for SearchInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.clamp_range(range);
 
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -339,6 +356,7 @@ impl EntityInputHandler for SearchInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .map(|new_range| new_range.start + range.start..new_range.end + range.start)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        self.selected_range = self.clamp_range(self.selected_range.clone());
         cx.notify();
     }
 
@@ -350,7 +368,7 @@ impl EntityInputHandler for SearchInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let line = self.last_layout.as_ref()?;
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.clamp_range(self.range_from_utf16(&range_utf16));
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
@@ -423,7 +441,7 @@ impl Element for SearchInputElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
+        let selected_range = input.clamp_range(input.selected_range.clone());
         let cursor = input.cursor_offset();
         let style = window.text_style();
         let (display_text, text_color) = if content.is_empty() {
