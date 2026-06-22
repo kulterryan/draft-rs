@@ -2201,7 +2201,7 @@ fn main() {
             KeyBinding::new("cmd-s", SaveFile, None),
             KeyBinding::new("cmd-shift-s", SaveFileAs, None),
             KeyBinding::new("cmd-f", OpenFind, None),
-            KeyBinding::new("cmd-option-f", OpenReplace, None),
+            KeyBinding::new("cmd-alt-f", OpenReplace, None),
             KeyBinding::new("cmd-g", FindNext, None),
             KeyBinding::new("cmd-shift-g", FindPrevious, None),
             KeyBinding::new("enter", FindNext, Some("SearchInput")),
