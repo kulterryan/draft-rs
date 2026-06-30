@@ -1,5 +1,6 @@
 mod app_paths;
 mod assets;
+mod buffer;
 mod editor;
 mod footer;
 mod storage;
@@ -13,16 +14,18 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use editor::{DragSelectionMode, EditorElement};
 use footer::footer;
 
 use assets::EmbeddedAssets;
+use buffer::Buffer;
 use gpui::{
     actions, div, prelude::*, px, rgb, size, App, AppContext, Application, AsyncApp, Bounds,
     Context, CursorStyle, FocusHandle, Focusable, KeyBinding, Menu, MenuItem, MouseButton,
-    MouseDownEvent, OsAction, Pixels, Point, Render, TitlebarOptions, Window, WindowBounds,
+    MouseDownEvent, OsAction, Pixels, Point, Render, Timer, TitlebarOptions, Window, WindowBounds,
     WindowHandle, WindowOptions,
 };
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
@@ -115,7 +118,7 @@ actions!(
 );
 
 struct DocumentState {
-    content: String,
+    content: Buffer,
     path: Option<PathBuf>,
     dirty: bool,
     undo_stack: Vec<UndoState>,
@@ -125,12 +128,11 @@ struct DocumentState {
     marked_range: Option<Range<usize>>,
     preferred_x: Option<Pixels>,
     scroll_y: Pixels,
-    max_scroll_y: Pixels,
 }
 
 #[derive(Clone)]
 pub(crate) struct UndoState {
-    pub(crate) content: String,
+    pub(crate) content: Buffer,
     pub(crate) dirty: bool,
     pub(crate) selected_range: Range<usize>,
     pub(crate) selection_reversed: bool,
@@ -144,7 +146,9 @@ pub(crate) struct ScrollbarDragState {
 
 struct DraftApp {
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) content: String,
+    pub(crate) buffer: Buffer,
+    pub(crate) edit_generation: u64,
+    pub(crate) shaped_cache: Option<editor::ShapedDocumentCache>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
     pub(crate) undo_stack: Vec<UndoState>,
@@ -172,6 +176,8 @@ struct DraftApp {
     pub(crate) show_line_numbers: bool,
     pub(crate) show_footer_line_number: bool,
     pub(crate) autosave_edits: bool,
+    session_save_generation: u64,
+    autosave_generation: u64,
     update_available: Option<updater::UpdateInfo>,
     update_checking: bool,
     update_dismissed_version: Option<String>,
@@ -184,7 +190,9 @@ impl DraftApp {
         let view_settings = read_view_settings();
         let mut app = Self {
             focus_handle: cx.focus_handle(),
-            content: String::new(),
+            buffer: Buffer::empty(),
+            edit_generation: 0,
+            shaped_cache: None,
             path: None,
             dirty: false,
             undo_stack: Vec::new(),
@@ -212,6 +220,8 @@ impl DraftApp {
             show_line_numbers: view_settings.show_line_numbers,
             show_footer_line_number: view_settings.show_footer_line_number,
             autosave_edits: view_settings.autosave_edits,
+            session_save_generation: 0,
+            autosave_generation: 0,
             update_available: None,
             update_checking: false,
             update_dismissed_version: app_paths::read_config_string(
@@ -268,7 +278,7 @@ impl DraftApp {
 
         if app.tabs.is_empty() {
             if let Some(path) = read_last_path().filter(|path| path.exists()) {
-                app.load_path(path);
+                app.load_path(path, cx);
             }
         }
 
@@ -379,7 +389,7 @@ impl DraftApp {
 
     fn empty_document_state() -> DocumentState {
         DocumentState {
-            content: String::new(),
+            content: Buffer::empty(),
             path: None,
             dirty: false,
             undo_stack: Vec::new(),
@@ -389,7 +399,6 @@ impl DraftApp {
             marked_range: None,
             preferred_x: None,
             scroll_y: px(0.),
-            max_scroll_y: px(0.),
         }
     }
 
@@ -403,18 +412,22 @@ impl DraftApp {
         } = tab;
 
         if let Some(content) = content {
-            return Ok(Self::document_state(path, content, dirty));
+            return Ok(Self::document_state(
+                path,
+                Buffer::from_text(&content),
+                dirty,
+            ));
         }
 
         match path {
-            Some(path) => std::fs::read_to_string(&path)
+            Some(path) => Buffer::from_file(&path)
                 .map(|content| Self::document_state(Some(path.clone()), content, dirty))
                 .map_err(|err| (path, err.to_string())),
-            None => Ok(Self::document_state(None, String::new(), dirty)),
+            None => Ok(Self::document_state(None, Buffer::empty(), dirty)),
         }
     }
 
-    fn document_state(path: Option<PathBuf>, content: String, dirty: bool) -> DocumentState {
+    fn document_state(path: Option<PathBuf>, content: Buffer, dirty: bool) -> DocumentState {
         DocumentState {
             content,
             path,
@@ -426,7 +439,6 @@ impl DraftApp {
             marked_range: None,
             preferred_x: None,
             scroll_y: px(0.),
-            max_scroll_y: px(0.),
         }
     }
 
@@ -451,7 +463,7 @@ impl DraftApp {
 
     fn snapshot_active(&self) -> DocumentState {
         DocumentState {
-            content: self.content.clone(),
+            content: self.buffer.clone(),
             path: self.path.clone(),
             dirty: self.dirty,
             undo_stack: self.undo_stack.clone(),
@@ -461,7 +473,6 @@ impl DraftApp {
             marked_range: self.marked_range.clone(),
             preferred_x: self.preferred_x,
             scroll_y: self.scroll_y,
-            max_scroll_y: self.max_scroll_y,
         }
     }
 
@@ -479,7 +490,7 @@ impl DraftApp {
             .iter()
             .map(|tab| SessionTabState {
                 path: tab.path.clone(),
-                content: (tab.path.is_none() || tab.dirty).then(|| tab.content.clone()),
+                content: (tab.path.is_none() || tab.dirty).then(|| tab.content.to_string()),
                 dirty: tab.dirty,
             })
             .collect();
@@ -491,8 +502,9 @@ impl DraftApp {
     }
 
     fn load_tab_into_active(&mut self, idx: usize) {
+        self.buffer = self.tabs[idx].content.clone();
+        self.content_changed();
         let tab = &self.tabs[idx];
-        self.content = tab.content.clone();
         self.path = tab.path.clone();
         self.dirty = tab.dirty;
         self.undo_stack = tab.undo_stack.clone();
@@ -502,7 +514,7 @@ impl DraftApp {
         self.marked_range = tab.marked_range.clone();
         self.preferred_x = tab.preferred_x;
         self.scroll_y = tab.scroll_y;
-        self.max_scroll_y = tab.max_scroll_y;
+        self.max_scroll_y = px(0.);
         self.active_tab = idx;
         self.last_bounds = None;
         self.last_lines = Vec::new();
@@ -516,7 +528,8 @@ impl DraftApp {
     }
 
     fn reset_active_document_state(&mut self) {
-        self.content.clear();
+        self.buffer.clear();
+        self.content_changed();
         self.path = None;
         self.dirty = false;
         self.undo_stack.clear();
@@ -679,45 +692,92 @@ impl DraftApp {
             .add_filter("All files", &["*"])
             .pick_file()
         {
-            self.load_path(path);
-            cx.notify();
+            self.load_path(path, cx);
         }
     }
 
-    fn load_path(&mut self, path: PathBuf) {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let can_reuse_active =
-                    self.content.is_empty() && self.path.is_none() && !self.dirty;
-                if !self.tabs.is_empty() && !can_reuse_active {
-                    self.store_active();
-                    self.tabs.push(Self::empty_document_state());
-                    let idx = self.tabs.len() - 1;
-                    self.load_tab_into_active(idx);
-                }
-
-                self.content = text;
-                self.path = Some(path.clone());
-                self.dirty = false;
-                self.undo_stack.clear();
-                self.redo_stack.clear();
-                self.scroll_y = px(0.);
-                self.max_scroll_y = px(0.);
-                self.status = format!("Opened {}", Self::path_file_name(&path));
-                self.status_detail = Some(path.display().to_string());
-                self.reset_selection();
-                write_last_path(&path);
-                if self.tabs.is_empty() {
-                    self.tabs = vec![self.snapshot_active()];
-                    self.active_tab = 0;
-                }
-                self.persist_session();
-            }
-            Err(err) => {
-                self.status = format!("Failed to open {}: {err}", Self::path_file_name(&path));
-                self.status_detail = Some(path.display().to_string());
-            }
+    fn load_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let can_reuse_active = self.buffer.is_empty() && self.path.is_none() && !self.dirty;
+        if !self.tabs.is_empty() && !can_reuse_active {
+            self.store_active();
+            self.tabs.push(Self::empty_document_state());
+            let idx = self.tabs.len() - 1;
+            self.load_tab_into_active(idx);
         }
+        self.path = Some(path.clone());
+        let target_tab = self.active_tab;
+
+        cx.spawn(async move |app, cx| {
+            let result = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { Buffer::from_file(&path) }
+                })
+                .await;
+            app.update(cx, move |app, cx| {
+                match result {
+                    Ok(buffer) => {
+                        if target_tab == app.active_tab {
+                            app.buffer = buffer;
+                            app.path = Some(path.clone());
+                            app.dirty = false;
+                            app.undo_stack.clear();
+                            app.redo_stack.clear();
+                            app.scroll_y = px(0.);
+                            app.max_scroll_y = px(0.);
+                            app.content_changed();
+                            app.reset_selection();
+                        } else if let Some(tab) = app.tabs.get_mut(target_tab) {
+                            tab.content = buffer;
+                            tab.path = Some(path.clone());
+                            tab.dirty = false;
+                            tab.undo_stack.clear();
+                            tab.redo_stack.clear();
+                            tab.selected_range = 0..0;
+                            tab.selection_reversed = false;
+                            tab.marked_range = None;
+                            tab.preferred_x = None;
+                            tab.scroll_y = px(0.);
+                        }
+                        write_last_path(&path);
+                        app.status = format!("Opened {}", Self::path_file_name(&path));
+                        app.status_detail = Some(path.display().to_string());
+                        if app.tabs.is_empty() {
+                            app.tabs = vec![app.snapshot_active()];
+                            app.active_tab = 0;
+                        }
+                        app.persist_session();
+                    }
+                    Err(err) => {
+                        if target_tab == app.active_tab {
+                            if app.path.as_ref() == Some(&path)
+                                && app.buffer.is_empty()
+                                && !app.dirty
+                                && app.undo_stack.is_empty()
+                                && app.redo_stack.is_empty()
+                            {
+                                app.path = None;
+                            }
+                        } else if let Some(tab) = app.tabs.get_mut(target_tab) {
+                            if tab.path.as_ref() == Some(&path)
+                                && tab.content.is_empty()
+                                && !tab.dirty
+                                && tab.undo_stack.is_empty()
+                                && tab.redo_stack.is_empty()
+                            {
+                                tab.path = None;
+                            }
+                        }
+                        app.status =
+                            format!("Failed to open {}: {err}", Self::path_file_name(&path));
+                        app.status_detail = Some(path.display().to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn save_file(&mut self, cx: &mut Context<Self>) -> bool {
@@ -762,7 +822,7 @@ impl DraftApp {
     }
 
     fn write_to_path(&mut self, path: PathBuf) -> bool {
-        match std::fs::write(&path, &self.content) {
+        match self.buffer.write_to_file(&path) {
             Ok(()) => {
                 self.path = Some(path.clone());
                 self.mark_current_history_saved();
@@ -783,21 +843,36 @@ impl DraftApp {
 
     fn mark_current_history_saved(&mut self) {
         for state in &mut self.undo_stack {
-            state.dirty = state.content != self.content;
+            state.dirty = state.content != self.buffer;
         }
         for state in &mut self.redo_stack {
-            state.dirty = state.content != self.content;
+            state.dirty = state.content != self.buffer;
         }
     }
 
-    pub(crate) fn document_did_change(&mut self) {
-        self.persist_session();
+    pub(crate) fn document_did_change(&mut self, cx: &mut Context<Self>) {
+        self.schedule_persist_session(cx);
         if self.autosave_edits {
-            self.autosave_active_tab();
+            self.schedule_autosave(cx);
         }
     }
 
-    fn autosave_active_tab(&mut self) {
+    fn schedule_persist_session(&mut self, cx: &mut Context<Self>) {
+        self.session_save_generation = self.session_save_generation.wrapping_add(1);
+        let generation = self.session_save_generation;
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(250)).await;
+            this.update(cx, |this, _cx| {
+                if this.session_save_generation == generation {
+                    this.persist_session();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -805,20 +880,45 @@ impl DraftApp {
             return;
         }
 
-        match std::fs::write(&path, &self.content) {
-            Ok(()) => {
-                self.mark_current_history_saved();
-                self.dirty = false;
-                self.status = format!("Autosaved {}", Self::path_file_name(&path));
-                self.status_detail = Some(path.display().to_string());
-                write_last_path(&path);
-                self.persist_session();
+        self.autosave_generation = self.autosave_generation.wrapping_add(1);
+        let generation = self.autosave_generation;
+        let buffer = self.buffer.clone();
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(2000)).await;
+            if this
+                .update(cx, |this, _cx| this.autosave_generation != generation)
+                .unwrap_or(true)
+            {
+                return;
             }
-            Err(err) => {
-                self.status = format!("Failed to autosave {}: {err}", Self::path_file_name(&path));
-                self.status_detail = Some(path.display().to_string());
-            }
-        }
+            let save_path = path.clone();
+            let result = cx
+                .background_spawn(async move { buffer.write_to_file(&save_path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.autosave_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.mark_current_history_saved();
+                        this.dirty = false;
+                        this.status = format!("Autosaved {}", Self::path_file_name(&path));
+                        this.status_detail = Some(path.display().to_string());
+                        write_last_path(&path);
+                        this.persist_session();
+                    }
+                    Err(err) => {
+                        this.status =
+                            format!("Failed to autosave {}: {err}", Self::path_file_name(&path));
+                        this.status_detail = Some(path.display().to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -851,7 +951,7 @@ impl DraftApp {
         };
         self.status_detail = None;
         if self.autosave_edits {
-            self.autosave_active_tab();
+            self.schedule_autosave(cx);
         }
         cx.notify();
     }
@@ -900,11 +1000,7 @@ impl DraftApp {
     }
 
     pub(crate) fn current_line_number(&self) -> usize {
-        self.content[..self.cursor_offset()]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-            + 1
+        self.buffer.byte_to_line(self.cursor_offset()) + 1
     }
 
     fn tab_title_and_dirty(&self, idx: usize) -> (String, bool) {
@@ -1652,7 +1748,7 @@ fn open_paths_in_window(window: WindowHandle<DraftApp>, paths: Vec<PathBuf>, cx:
 
     let _ = window.update(cx, |app, window, cx| {
         for path in paths {
-            app.load_path(path);
+            app.load_path(path, cx);
         }
         window.focus(&app.focus_handle(cx));
         window.activate_window();

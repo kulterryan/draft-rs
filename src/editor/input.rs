@@ -10,7 +10,7 @@ impl EntityInputHandler for DraftApp {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        Some(self.buffer.slice(range))
     }
 
     fn selected_text_range(
@@ -53,7 +53,7 @@ impl EntityInputHandler for DraftApp {
             .unwrap_or(self.selected_range.clone());
 
         let replacement_selection = range.start + new_text.len()..range.start + new_text.len();
-        if self.content.get(range.clone()) == Some(new_text)
+        if self.buffer.slice(range.clone()) == new_text
             && self.selected_range == replacement_selection
             && !self.selection_reversed
             && self.marked_range.is_none()
@@ -63,15 +63,15 @@ impl EntityInputHandler for DraftApp {
         }
 
         self.push_undo_for_replacement(&range, new_text);
-        self.content =
-            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
+        self.buffer.replace(range.clone(), new_text);
+        self.content_changed();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
         self.dirty = true;
         self.preferred_x = None;
         self.ensure_cursor_visible();
-        self.document_did_change();
+        self.document_did_change(cx);
         cx.notify();
     }
 
@@ -90,8 +90,8 @@ impl EntityInputHandler for DraftApp {
             .unwrap_or(self.selected_range.clone());
 
         self.push_undo_for_replacement(&range, new_text);
-        self.content =
-            self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
+        self.buffer.replace(range.clone(), new_text);
+        self.content_changed();
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -105,7 +105,7 @@ impl EntityInputHandler for DraftApp {
         self.dirty = true;
         self.preferred_x = None;
         self.ensure_cursor_visible();
-        self.document_did_change();
+        self.document_did_change(cx);
         cx.notify();
     }
 
@@ -117,10 +117,18 @@ impl EntityInputHandler for DraftApp {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        let line_index = self.line_index_for_offset(range.start);
+        let line_index = self
+            .last_lines
+            .iter()
+            .position(|line| range.start == line.start)
+            .or_else(|| {
+                self.last_lines
+                    .iter()
+                    .position(|line| range.start > line.start && range.start <= line.end)
+            })?;
         let line = self.last_lines.get(line_index)?;
         let line_height = self.line_height();
-        let y = bounds.top() + line_height * line_index - self.scroll_y;
+        let y = bounds.top() + line_height * line.global_visual_index - self.scroll_y;
         let end = range.end.min(line.end).max(line.start);
         Some(Bounds::from_corners(
             point(

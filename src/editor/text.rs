@@ -1,11 +1,17 @@
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 impl DraftApp {
+    pub(crate) fn content_changed(&mut self) {
+        self.edit_generation = self.edit_generation.wrapping_add(1);
+        self.shaped_cache = None;
+    }
+
     pub(super) fn offset_from_utf16(&self, offset: usize) -> usize {
         let mut utf8_offset = 0;
         let mut utf16_count = 0;
 
-        for ch in self.content.chars() {
+        for ch in self.buffer.chars() {
             if utf16_count >= offset {
                 break;
             }
@@ -20,7 +26,7 @@ impl DraftApp {
         let mut utf16_offset = 0;
         let mut utf8_count = 0;
 
-        for ch in self.content.chars() {
+        for ch in self.buffer.chars() {
             if utf8_count >= offset {
                 break;
             }
@@ -40,23 +46,49 @@ impl DraftApp {
     }
 
     pub(super) fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
+        if offset == 0 {
+            return 0;
+        }
+        let mut window_start = offset.saturating_sub(1024);
+        loop {
+            window_start = self.buffer.floor_char_boundary(window_start);
+            let slice = self.buffer.slice(window_start..offset);
+            if let Some((idx, _)) = slice.grapheme_indices(true).next_back() {
+                return window_start + idx;
+            }
+            if window_start == 0 {
+                return 0;
+            }
+            window_start = window_start.saturating_sub(1024);
+        }
     }
 
     pub(super) fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+        let len = self.buffer.len_bytes();
+        if offset >= len {
+            return len;
+        }
+        let mut window_end = (offset + 1024).min(len);
+        loop {
+            window_end = self.buffer.floor_char_boundary(window_end);
+            if window_end <= offset {
+                window_end = (window_end + 1024).min(len);
+                continue;
+            }
+            let slice = self.buffer.slice(offset..window_end);
+            if let Some((idx, _)) = slice.grapheme_indices(true).find(|(idx, _)| *idx > 0) {
+                return offset + idx;
+            }
+            if window_end == len {
+                return len;
+            }
+            window_end = (window_end + 1024).min(len);
+        }
     }
 
     pub(super) fn clamp_to_boundary(&self, offset: usize) -> usize {
-        if offset >= self.content.len() || self.content.is_char_boundary(offset) {
-            offset.min(self.content.len())
+        if offset >= self.buffer.len_bytes() || self.buffer.is_char_boundary(offset) {
+            offset.min(self.buffer.len_bytes())
         } else {
             self.previous_boundary(offset)
         }
@@ -68,16 +100,22 @@ impl DraftApp {
             return offset..offset;
         };
         let class = WordCharClass::of(ch);
+        let line_idx = self.buffer.byte_to_line(start);
+        let line_range = self.buffer.line_range(line_idx);
+        let line_text = self.buffer.slice(line_range.clone());
 
-        while let Some((idx, ch)) = self.content[..start].char_indices().next_back() {
+        while let Some((idx, ch)) = line_text[..start - line_range.start]
+            .char_indices()
+            .next_back()
+        {
             if WordCharClass::of(ch) != class {
                 break;
             }
-            start = idx;
+            start = line_range.start + idx;
         }
 
         let mut end = start;
-        while let Some(ch) = self.content[end..].chars().next() {
+        while let Some(ch) = line_text[end - line_range.start..].chars().next() {
             if WordCharClass::of(ch) != class {
                 break;
             }
@@ -88,19 +126,24 @@ impl DraftApp {
     }
 
     fn word_char_at(&self, offset: usize) -> Option<(usize, char)> {
-        let next = self.content[offset..].chars().next();
-        let previous = self.content[..offset].char_indices().next_back();
+        let offset = self.clamp_to_boundary(offset);
+        let line_idx = self.buffer.byte_to_line(offset);
+        let line_range = self.buffer.line_range(line_idx);
+        let line_text = self.buffer.slice(line_range.clone());
+        let local = offset - line_range.start;
+        let next = line_text[local..].chars().next();
+        let previous = line_text[..local].char_indices().next_back();
 
         match (previous, next) {
             (_, Some(ch)) if offset == 0 => Some((offset, ch)),
-            (Some((idx, prev)), None) => Some((idx, prev)),
+            (Some((idx, prev)), None) => Some((line_range.start + idx, prev)),
             (Some((idx, prev)), Some(ch)) => {
                 let next_class = WordCharClass::of(ch);
                 let previous_class = WordCharClass::of(prev);
                 if next_class == WordCharClass::Whitespace
                     && previous_class != WordCharClass::Whitespace
                 {
-                    Some((idx, prev))
+                    Some((line_range.start + idx, prev))
                 } else {
                     Some((offset, ch))
                 }
@@ -111,60 +154,37 @@ impl DraftApp {
     }
 
     pub(super) fn paragraph_range_at(&self, offset: usize) -> Range<usize> {
-        let lines = line_ranges(&self.content);
         let offset = self.clamp_to_boundary(offset);
-        let mut line_index = lines
-            .iter()
-            .position(|line| offset >= line.start && offset <= line.end)
-            .unwrap_or_else(|| lines.len().saturating_sub(1));
+        let mut line_index = self.buffer.byte_to_line(offset);
+        let len = self.buffer.len_bytes();
+        let line_count = self.buffer.line_count();
 
-        if lines[line_index].is_empty()
-            && lines[line_index].start == self.content.len()
+        let line_range = self.buffer.line_range(line_index);
+        if line_range.is_empty()
+            && line_range.start == len
             && line_index > 0
-            && !self.content[lines[line_index - 1].clone()]
-                .trim()
-                .is_empty()
+            && !self.buffer.line_text(line_index - 1).trim().is_empty()
         {
             line_index -= 1;
         }
 
-        if self.content[lines[line_index].clone()].trim().is_empty() {
-            return lines[line_index].start
-                ..line_end_with_newline(&lines[line_index], &self.content);
+        if self.buffer.line_text(line_index).trim().is_empty() {
+            return self.buffer.line_start(line_index)
+                ..self.buffer.line_end_including_newline(line_index);
         }
 
         let mut start_line = line_index;
-        while start_line > 0
-            && !self.content[lines[start_line - 1].clone()]
-                .trim()
-                .is_empty()
-        {
+        while start_line > 0 && !self.buffer.line_text(start_line - 1).trim().is_empty() {
             start_line -= 1;
         }
 
         let mut end_line = line_index;
-        while end_line + 1 < lines.len()
-            && !self.content[lines[end_line + 1].clone()].trim().is_empty()
-        {
+        while end_line + 1 < line_count && !self.buffer.line_text(end_line + 1).trim().is_empty() {
             end_line += 1;
         }
 
-        lines[start_line].start..line_end_with_newline(&lines[end_line], &self.content)
+        self.buffer.line_start(start_line)..self.buffer.line_end_including_newline(end_line)
     }
-}
-
-pub(super) fn line_ranges(content: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for line in content.split('\n') {
-        let end = start + line.len();
-        ranges.push(start..end);
-        start = end + 1;
-    }
-    if ranges.is_empty() {
-        ranges.push(0..0);
-    }
-    ranges
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,13 +203,5 @@ impl WordCharClass {
         } else {
             Self::Punctuation
         }
-    }
-}
-
-pub(super) fn line_end_with_newline(line: &Range<usize>, content: &str) -> usize {
-    if line.end < content.len() && content[line.end..].starts_with('\n') {
-        line.end + 1
-    } else {
-        line.end
     }
 }

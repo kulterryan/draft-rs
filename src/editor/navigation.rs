@@ -57,7 +57,7 @@ impl DraftApp {
     pub(crate) fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         let offset = self
             .current_line_range()
-            .map_or(self.content.len(), |line| line.end);
+            .map_or(self.buffer.len_bytes(), |line| line.end);
         self.move_to(offset, cx);
     }
 
@@ -71,7 +71,7 @@ impl DraftApp {
     }
 
     pub(crate) fn document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.move_to(self.buffer.len_bytes(), cx);
     }
 
     pub(crate) fn select_document_start(
@@ -89,12 +89,12 @@ impl DraftApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.content.len(), cx);
+        self.select_to(self.buffer.len_bytes(), cx);
     }
 
     pub(crate) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
-        self.select_to(self.content.len(), cx);
+        self.select_to(self.buffer.len_bytes(), cx);
     }
 
     pub(super) fn ensure_cursor_visible(&mut self) {
@@ -103,7 +103,7 @@ impl DraftApp {
         };
 
         let line_height = self.line_height();
-        let line_index = self.line_index_for_offset(self.cursor_offset());
+        let line_index = self.buffer.byte_to_line(self.cursor_offset());
         let line_top = line_height * line_index;
         let line_bottom = line_top + line_height;
         let viewport_bottom = self.scroll_y + bounds.size.height;
@@ -113,52 +113,40 @@ impl DraftApp {
         } else if line_bottom > viewport_bottom {
             self.scroll_y = (line_bottom - bounds.size.height).max(px(0.));
         }
-        self.scroll_y = self.scroll_y.min(self.max_scroll_y);
+        if self.max_scroll_y > px(0.) {
+            self.scroll_y = self.scroll_y.min(self.max_scroll_y);
+        }
     }
 
     fn move_vertical(&mut self, direction: isize, selecting: bool, cx: &mut Context<Self>) {
-        if self.last_lines.is_empty() {
-            return;
-        }
-
         let cursor = self.cursor_offset();
-        let line_index = self.line_index_for_offset(cursor);
+        let current_line = self.buffer.byte_to_line(cursor);
         let line_delta = direction.unsigned_abs();
-        let target_index = if direction < 0 {
-            line_index.saturating_sub(line_delta)
+        let target_line = if direction < 0 {
+            current_line.saturating_sub(line_delta)
         } else {
-            (line_index + line_delta).min(self.last_lines.len().saturating_sub(1))
+            (current_line + line_delta).min(self.buffer.line_count().saturating_sub(1))
         };
 
-        let current_line = &self.last_lines[line_index];
-        let line_height = self.line_height();
-        let x = self
-            .preferred_x
-            .unwrap_or_else(|| x_for_offset(current_line, cursor, line_height));
-        let offset = if target_index == line_index {
-            if direction < 0 {
-                0
-            } else {
-                self.content.len()
-            }
-        } else {
-            let target_line = &self.last_lines[target_index];
-            offset_for_visual_x(target_line, x, line_height)
-        };
-        self.preferred_x = Some(x);
+        let current_range = self.buffer.line_range(current_line);
+        let column = cursor
+            .saturating_sub(current_range.start)
+            .min(current_range.len());
+        let target_range = self.buffer.line_range(target_line);
+        let target_offset = target_range.start + column.min(target_range.len());
 
         if selecting {
-            self.select_to(offset, cx);
-            self.preferred_x = Some(x);
+            self.select_to(target_offset, cx);
         } else {
-            self.move_to(offset, cx);
-            self.preferred_x = Some(x);
+            self.move_to(target_offset, cx);
         }
     }
 
-    fn current_line_range(&self) -> Option<&LineLayoutCache> {
-        self.last_lines
-            .get(self.line_index_for_offset(self.cursor_offset()))
+    fn current_line_range(&self) -> Option<Range<usize>> {
+        Some(
+            self.buffer
+                .line_range(self.buffer.byte_to_line(self.cursor_offset())),
+        )
     }
 
     fn page_line_count(&self) -> isize {
@@ -167,17 +155,6 @@ impl DraftApp {
             .map(|bounds| (bounds.size.height / self.line_height()) as isize)
             .unwrap_or(1)
             .max(1)
-    }
-
-    pub(super) fn line_index_for_offset(&self, offset: usize) -> usize {
-        if let Some(index) = self.last_lines.iter().position(|line| offset == line.start) {
-            return index;
-        }
-
-        self.last_lines
-            .iter()
-            .position(|line| offset > line.start && offset <= line.end)
-            .unwrap_or_else(|| self.last_lines.len().saturating_sub(1))
     }
 
     pub(super) fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -190,8 +167,15 @@ impl DraftApp {
             .max(px(0.))
             .min(bounds.size.height)
             + self.scroll_y;
-        let line_index =
-            ((local_y / line_height) as usize).min(self.last_lines.len().saturating_sub(1));
+        let global_visual_index = (local_y / line_height) as usize;
+        let first_global = self
+            .last_lines
+            .first()
+            .map(|line| line.global_visual_index)
+            .unwrap_or(0);
+        let line_index = global_visual_index
+            .saturating_sub(first_global)
+            .min(self.last_lines.len().saturating_sub(1));
 
         let line = &self.last_lines[line_index];
         let gutter_width = self.line_number_gutter_width();

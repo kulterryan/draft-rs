@@ -12,7 +12,7 @@ impl DraftApp {
 
     fn undo_snapshot(&self) -> UndoState {
         UndoState {
-            content: self.content.clone(),
+            content: self.buffer.clone(),
             dirty: self.dirty,
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
@@ -22,14 +22,15 @@ impl DraftApp {
     }
 
     pub(super) fn push_undo_for_replacement(&mut self, range: &Range<usize>, new_text: &str) {
-        if self.content.get(range.clone()) != Some(new_text) {
+        if self.buffer.slice(range.clone()) != new_text {
             self.undo_stack.push(self.undo_snapshot());
             self.redo_stack.clear();
         }
     }
 
     fn restore_undo_state(&mut self, state: UndoState) {
-        self.content = state.content;
+        self.buffer = state.content;
+        self.content_changed();
         self.dirty = state.dirty;
         self.selected_range = state.selected_range;
         self.selection_reversed = state.selection_reversed;
@@ -45,7 +46,7 @@ impl DraftApp {
 
         self.redo_stack.push(self.undo_snapshot());
         self.restore_undo_state(state);
-        self.document_did_change();
+        self.document_did_change(cx);
         cx.notify();
     }
 
@@ -56,7 +57,7 @@ impl DraftApp {
 
         self.undo_stack.push(self.undo_snapshot());
         self.restore_undo_state(state);
-        self.document_did_change();
+        self.document_did_change(cx);
         cx.notify();
     }
 
@@ -92,7 +93,7 @@ impl DraftApp {
     pub(crate) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
+                self.buffer.slice(self.selected_range.clone()),
             ));
         }
     }
@@ -100,7 +101,7 @@ impl DraftApp {
     pub(crate) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
+                self.buffer.slice(self.selected_range.clone()),
             ));
             self.replace_selection("", window, cx);
         }

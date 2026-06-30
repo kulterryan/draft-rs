@@ -14,6 +14,7 @@ pub(crate) struct EditorPrepaintState {
     paragraphs: Vec<PrepaintParagraph>,
     line_numbers: Vec<PrepaintLineNumber>,
     lines: Vec<LineLayoutCache>,
+    shaped_cache_update: Option<ShapedDocumentCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
     scrollbar_track: Option<PaintQuad>,
@@ -68,20 +69,67 @@ impl Element for EditorElement {
         let theme = app.theme();
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let font = style.font();
         let line_height = app.line_height();
         let gutter_width = app.line_number_gutter_width();
         let text_left = bounds.left() + gutter_width;
         let text_color = style.color;
-        let shape_lines = |wrap_width: Pixels, window: &mut Window| {
-            let mut paragraphs = Vec::new();
-            let mut lines = Vec::new();
-            let mut visual_line_index = 0;
 
-            for (logical_index, range) in line_ranges(&app.content).into_iter().enumerate() {
-                let line_text: SharedString = app.content[range.clone()].to_string().into();
+        let full_wrap_width = (bounds.size.width - gutter_width).max(px(1.));
+        let can_reserve_scrollbar =
+            bounds.size.width > gutter_width + scrollbar_reserved_width() + px(1.);
+        let reserved_wrap_width =
+            (bounds.size.width - gutter_width - scrollbar_reserved_width()).max(px(1.));
+        let wrap_width = if can_reserve_scrollbar {
+            reserved_wrap_width
+        } else {
+            full_wrap_width
+        };
+
+        // Determine the logical-line range that should be shaped this frame.
+        let viewport_lines = ((bounds.size.height / line_height).ceil() as usize).max(1);
+        let overscroll = viewport_lines.saturating_mul(2);
+        let scroll_y = app.scroll_y.max(px(0.)).min(app.max_scroll_y);
+        let first_visible_logical = (scroll_y / line_height).floor() as usize;
+        let start_line = first_visible_logical.saturating_sub(overscroll);
+        let end_line =
+            (first_visible_logical + viewport_lines + overscroll).min(app.buffer.line_count());
+
+        let key = ShapeCacheKey {
+            edit_generation: app.edit_generation,
+            marked_range: app.marked_range.clone(),
+            wrap_width,
+            font: font.clone(),
+            font_size,
+            text_color,
+        };
+
+        let mut cacheable = true;
+        let mut shaped_lines = Vec::new();
+
+        // Reuse the existing shaped cache only if it exactly matches the current frame key.
+        if let Some(cache) = app.shaped_cache.as_ref().filter(|cache| cache.key == key) {
+            for line in &cache.lines {
+                if line.logical_index >= start_line && line.logical_index < end_line {
+                    shaped_lines.push(line.clone());
+                }
+            }
+        }
+
+        // If the cache didn't cover the full visible range, shape the missing lines now.
+        if shaped_lines.len() != end_line - start_line
+            || !shaped_lines
+                .iter()
+                .enumerate()
+                .all(|(i, line)| line.logical_index == start_line + i)
+        {
+            shaped_lines.clear();
+            for logical_index in start_line..end_line {
+                let range = app.buffer.line_range(logical_index);
+                let line_text: SharedString = app.buffer.line_text(logical_index).into();
                 let base_run = TextRun {
                     len: line_text.len(),
-                    font: style.font(),
+                    font: font.clone(),
                     color: text_color,
                     background_color: None,
                     underline: None,
@@ -98,70 +146,57 @@ impl Element for EditorElement {
                     Ok(wrapped_lines) => wrapped_lines,
                     Err(error) => {
                         eprintln!("failed to shape editor text: {error}");
-                        lines.push(LineLayoutCache {
-                            start: range.start,
-                            end: range.end,
-                            line_start: range.start,
-                            line_end: range.end,
-                            visual_index: 0,
-                            logical_line_number: logical_index + 1,
-                            line: WrappedLine::default(),
+                        cacheable = false;
+                        shaped_lines.push(ShapedLogicalLine {
+                            logical_index,
+                            range,
+                            wrapped_lines: vec![WrappedLine::default()],
                         });
-                        visual_line_index += 1;
                         continue;
                     }
                 };
 
-                for wrapped in wrapped_lines {
-                    let paragraph_origin =
-                        point(text_left, bounds.top() + line_height * visual_line_index);
-                    for (visual_index, visual_range) in
-                        visual_ranges(&wrapped, range.start).into_iter().enumerate()
-                    {
-                        lines.push(LineLayoutCache {
-                            start: visual_range.start,
-                            end: visual_range.end,
-                            line_start: range.start,
-                            line_end: range.end,
-                            visual_index,
-                            logical_line_number: logical_index + 1,
-                            line: wrapped.clone(),
-                        });
-                        visual_line_index += 1;
-                    }
-                    paragraphs.push(PrepaintParagraph {
-                        line: wrapped,
-                        origin: paragraph_origin,
-                    });
-                }
+                shaped_lines.push(ShapedLogicalLine {
+                    logical_index,
+                    range,
+                    wrapped_lines: wrapped_lines.into_vec(),
+                });
             }
-
-            (paragraphs, lines)
-        };
-
-        let full_wrap_width = (bounds.size.width - gutter_width).max(px(1.));
-        let (mut paragraphs, mut lines) = shape_lines(full_wrap_width, window);
-        let content_height = line_height * lines.len().max(1);
-        let mut max_scroll_y = (content_height - bounds.size.height).max(px(0.));
-        if max_scroll_y > px(0.)
-            && bounds.size.width > gutter_width + scrollbar_reserved_width() + px(1.)
-        {
-            let reserved_wrap_width = bounds.size.width - gutter_width - scrollbar_reserved_width();
-            (paragraphs, lines) = shape_lines(reserved_wrap_width, window);
-            let content_height = line_height * lines.len().max(1);
-            max_scroll_y = (content_height - bounds.size.height).max(px(0.));
         }
+
+        let starting_visual_line = start_line;
+        let top = bounds.top() - scroll_y + line_height * starting_visual_line;
+        let (paragraphs, lines) = prepaint_from_shaped_lines(
+            &shaped_lines,
+            text_left,
+            top,
+            line_height,
+            starting_visual_line,
+        );
+
+        // Estimate the total number of visual lines in the document from what we shaped,
+        // so the scrollbar thumb has a reasonable size even before everything is measured.
+        let shaped_logical_count = end_line - start_line;
+        let shaped_visual_count = lines.len();
+        let avg_visual_per_logical = if shaped_logical_count > 0 {
+            shaped_visual_count as f32 / shaped_logical_count as f32
+        } else {
+            1.0
+        };
+        let remaining_logical = app.buffer.line_count().saturating_sub(shaped_logical_count);
+        let total_visual_estimate = shaped_visual_count
+            + (avg_visual_per_logical * remaining_logical as f32).ceil() as usize;
+        let content_height = line_height * total_visual_estimate.max(1);
+        let max_scroll_y = (content_height - bounds.size.height).max(px(0.));
+        let scroll_y = scroll_y.min(max_scroll_y);
 
         let mut selections = Vec::new();
         let mut line_numbers = Vec::new();
         let mut cursor = None;
-        let scroll_y = app.scroll_y.max(px(0.)).min(max_scroll_y);
-        for paragraph in &mut paragraphs {
-            paragraph.origin.y -= scroll_y;
-        }
+        let line_number_width = app.logical_line_count().to_string().len().max(1);
 
         for (line_index, line) in lines.iter().enumerate() {
-            let y = bounds.top() + line_height * line_index - scroll_y;
+            let y = bounds.top() + line_height * line.global_visual_index - scroll_y;
             let line_bounds = Bounds::new(
                 point(text_left, y),
                 size((bounds.size.width - gutter_width).max(px(0.)), line_height),
@@ -170,11 +205,15 @@ impl Element for EditorElement {
             let visible_bottom = line_bounds.bottom().min(bounds.bottom());
             let line_is_visible = visible_top < visible_bottom;
 
-            if app.show_line_numbers && line_is_visible && line.visual_index == 0 {
+            if app.show_line_numbers
+                && line_is_visible
+                && (line_index == 0
+                    || line.logical_line_number != lines[line_index - 1].logical_line_number)
+            {
                 let number_text: SharedString = format!(
                     "{:>width$}",
                     line.logical_line_number,
-                    width = app.logical_line_count().to_string().len().max(1)
+                    width = line_number_width
                 )
                 .into();
                 let number_run = TextRun {
@@ -246,10 +285,16 @@ impl Element for EditorElement {
             }
         }
 
+        let shaped_cache_update = cacheable.then_some(ShapedDocumentCache {
+            key,
+            lines: shaped_lines,
+        });
+
         EditorPrepaintState {
             paragraphs,
             line_numbers,
             lines,
+            shaped_cache_update,
             cursor,
             selections,
             scrollbar_track: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
@@ -326,13 +371,62 @@ impl Element for EditorElement {
         }
 
         let cache = prepaint.lines.clone();
+        let shaped_cache_update = prepaint.shaped_cache_update.take();
         let scroll_y = prepaint.scroll_y;
         let max_scroll_y = prepaint.max_scroll_y;
         self.app.update(cx, |app, _cx| {
             app.last_bounds = Some(bounds);
             app.last_lines = cache;
+            if let Some(shaped_cache_update) = shaped_cache_update {
+                if shaped_cache_update.key.edit_generation == app.edit_generation
+                    && shaped_cache_update.key.marked_range == app.marked_range
+                {
+                    app.shaped_cache = Some(shaped_cache_update);
+                }
+            }
             app.scroll_y = scroll_y;
             app.max_scroll_y = max_scroll_y;
         });
     }
+}
+
+fn prepaint_from_shaped_lines(
+    shaped_lines: &[ShapedLogicalLine],
+    text_left: Pixels,
+    top: Pixels,
+    line_height: Pixels,
+    starting_visual_line: usize,
+) -> (Vec<PrepaintParagraph>, Vec<LineLayoutCache>) {
+    let mut paragraphs = Vec::new();
+    let mut lines = Vec::new();
+    let mut visual_line_index = 0;
+
+    for shaped_line in shaped_lines {
+        for wrapped in &shaped_line.wrapped_lines {
+            let paragraph_origin = point(text_left, top + line_height * visual_line_index);
+            for (local_visual_index, visual_range) in
+                visual_ranges(wrapped, shaped_line.range.start)
+                    .into_iter()
+                    .enumerate()
+            {
+                lines.push(LineLayoutCache {
+                    start: visual_range.start,
+                    end: visual_range.end,
+                    line_start: shaped_line.range.start,
+                    line_end: shaped_line.range.end,
+                    visual_index: local_visual_index,
+                    global_visual_index: starting_visual_line + visual_line_index,
+                    logical_line_number: shaped_line.logical_index + 1,
+                    line: wrapped.clone(),
+                });
+                visual_line_index += 1;
+            }
+            paragraphs.push(PrepaintParagraph {
+                line: wrapped.clone(),
+                origin: paragraph_origin,
+            });
+        }
+    }
+
+    (paragraphs, lines)
 }

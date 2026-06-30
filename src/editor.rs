@@ -1,18 +1,16 @@
 use std::{ops::Range, time::Duration};
 
-use gpui::{
-    fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
-    Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, GlobalElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ScrollWheelEvent, SharedString, Style, TextAlign, TextRun, Timer, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine,
-};
-use unicode_segmentation::UnicodeSegmentation;
-
 use crate::{
     Backspace, Copy, Cut, Delete, DocumentEnd, DocumentStart, Down, DraftApp, End, Enter, Home,
     Left, PageDown, PageUp, Paste, Redo, Right, ScrollbarDragState, SelectAll, SelectDocumentEnd,
     SelectDocumentStart, SelectDown, SelectLeft, SelectRight, SelectUp, Undo, UndoState, Up,
+};
+use gpui::{
+    fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
+    Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, Font, GlobalElementId,
+    Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
+    Point, ScrollWheelEvent, SharedString, Style, TextAlign, TextRun, Timer, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine,
 };
 
 mod editing;
@@ -27,7 +25,6 @@ mod text;
 
 use layout::*;
 use scrollbar::*;
-use text::*;
 
 #[derive(Clone)]
 pub(crate) struct LineLayoutCache {
@@ -36,8 +33,32 @@ pub(crate) struct LineLayoutCache {
     pub(crate) line_start: usize,
     pub(crate) line_end: usize,
     pub(crate) visual_index: usize,
+    pub(crate) global_visual_index: usize,
     pub(crate) logical_line_number: usize,
     pub(crate) line: WrappedLine,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ShapeCacheKey {
+    pub(crate) edit_generation: u64,
+    pub(crate) marked_range: Option<Range<usize>>,
+    pub(crate) wrap_width: Pixels,
+    pub(crate) font: Font,
+    pub(crate) font_size: Pixels,
+    pub(crate) text_color: Hsla,
+}
+
+#[derive(Clone)]
+pub(crate) struct ShapedLogicalLine {
+    pub(crate) logical_index: usize,
+    pub(crate) range: Range<usize>,
+    pub(crate) wrapped_lines: Vec<WrappedLine>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ShapedDocumentCache {
+    pub(crate) key: ShapeCacheKey,
+    pub(crate) lines: Vec<ShapedLogicalLine>,
 }
 
 pub(crate) struct EditorElement {
@@ -72,6 +93,6 @@ impl DraftApp {
     }
 
     fn logical_line_count(&self) -> usize {
-        self.content.bytes().filter(|byte| *byte == b'\n').count() + 1
+        self.buffer.line_count()
     }
 }
