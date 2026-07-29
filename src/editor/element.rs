@@ -1,7 +1,7 @@
 use super::*;
 
 struct PrepaintParagraph {
-    line: WrappedLine,
+    line: Arc<WrappedLine>,
     origin: Point<Pixels>,
 }
 
@@ -14,7 +14,6 @@ pub(crate) struct EditorPrepaintState {
     paragraphs: Vec<PrepaintParagraph>,
     line_numbers: Vec<PrepaintLineNumber>,
     lines: Vec<LineLayoutCache>,
-    shaped_cache_update: Option<ShapedDocumentCache>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
     scrollbar_track: Option<PaintQuad>,
@@ -104,27 +103,30 @@ impl Element for EditorElement {
             text_color,
         };
 
-        let mut cacheable = true;
-        let mut shaped_lines = Vec::new();
-
-        // Reuse the existing shaped cache only if it exactly matches the current frame key.
-        if let Some(cache) = app.shaped_cache.as_ref().filter(|cache| cache.key == key) {
-            for line in &cache.lines {
-                if line.logical_index >= start_line && line.logical_index < end_line {
-                    shaped_lines.push(line.clone());
-                }
+        let shaped_lines = self.app.update(cx, |app, _cx| {
+            if app
+                .shaped_cache
+                .as_ref()
+                .is_none_or(|cache| cache.key != key)
+            {
+                app.shaped_cache = Some(ShapedDocumentCache {
+                    key: key.clone(),
+                    lines: BTreeMap::new(),
+                });
             }
-        }
 
-        // If the cache didn't cover the full visible range, shape the missing lines now.
-        if shaped_lines.len() != end_line - start_line
-            || !shaped_lines
-                .iter()
-                .enumerate()
-                .all(|(i, line)| line.logical_index == start_line + i)
-        {
-            shaped_lines.clear();
+            let mut shaped_lines = Vec::with_capacity(end_line.saturating_sub(start_line));
+
             for logical_index in start_line..end_line {
+                if let Some(line) = app
+                    .shaped_cache
+                    .as_ref()
+                    .and_then(|cache| cache.lines.get(&logical_index))
+                {
+                    shaped_lines.push(Arc::clone(line));
+                    continue;
+                }
+
                 let range = app.buffer.line_range(logical_index);
                 let line_text: SharedString = app.buffer.line_text(logical_index).into();
                 let base_run = TextRun {
@@ -143,26 +145,41 @@ impl Element for EditorElement {
                     Some(wrap_width),
                     None,
                 ) {
-                    Ok(wrapped_lines) => wrapped_lines,
+                    Ok(wrapped_lines) => {
+                        wrapped_lines.into_vec().into_iter().map(Arc::new).collect()
+                    }
                     Err(error) => {
                         eprintln!("failed to shape editor text: {error}");
-                        cacheable = false;
-                        shaped_lines.push(ShapedLogicalLine {
-                            logical_index,
-                            range,
-                            wrapped_lines: vec![WrappedLine::default()],
-                        });
-                        continue;
+                        vec![Arc::new(WrappedLine::default())]
                     }
                 };
 
-                shaped_lines.push(ShapedLogicalLine {
+                let shaped_line = Arc::new(ShapedLogicalLine {
                     logical_index,
                     range,
-                    wrapped_lines: wrapped_lines.into_vec(),
+                    wrapped_lines,
                 });
+                app.shaped_cache
+                    .as_mut()
+                    .unwrap()
+                    .lines
+                    .insert(logical_index, Arc::clone(&shaped_line));
+                shaped_lines.push(shaped_line);
             }
-        }
+
+            let prune_margin = viewport_lines.saturating_mul(4);
+            let keep_start = start_line.saturating_sub(prune_margin);
+            let keep_end = (end_line + prune_margin).min(app.buffer.line_count());
+            app.shaped_cache
+                .as_mut()
+                .unwrap()
+                .lines
+                .retain(|logical_index, _| {
+                    *logical_index >= keep_start && *logical_index < keep_end
+                });
+
+            shaped_lines
+        });
 
         let starting_visual_line = start_line;
         let top = bounds.top() - scroll_y + line_height * starting_visual_line;
@@ -174,6 +191,7 @@ impl Element for EditorElement {
             starting_visual_line,
         );
 
+        let app = self.app.read(cx);
         // Estimate the total number of visual lines in the document from what we shaped,
         // so the scrollbar thumb has a reasonable size even before everything is measured.
         let shaped_logical_count = end_line - start_line;
@@ -193,7 +211,10 @@ impl Element for EditorElement {
         let mut selections = Vec::new();
         let mut line_numbers = Vec::new();
         let mut cursor = None;
-        let line_number_width = app.logical_line_count().to_string().len().max(1);
+        let line_count = app.logical_line_count().max(1);
+        let line_number_width = ((line_count as f32).log10().floor() as usize + 1).max(1);
+        let cursor_offset = app.cursor_offset();
+        let cursor_line_index = visual_index_for_offset(&lines, cursor_offset);
 
         for (line_index, line) in lines.iter().enumerate() {
             let y = bounds.top() + line_height * line.global_visual_index - scroll_y;
@@ -269,11 +290,7 @@ impl Element for EditorElement {
                 }
             }
 
-            let cursor_offset = app.cursor_offset();
-            if line_is_visible
-                && cursor.is_none()
-                && line_index == visual_index_for_offset(&lines, cursor_offset)
-            {
+            if line_is_visible && cursor.is_none() && line_index == cursor_line_index {
                 let x = x_for_offset(line, cursor_offset, line_height);
                 cursor = Some(fill(
                     Bounds::from_corners(
@@ -285,21 +302,19 @@ impl Element for EditorElement {
             }
         }
 
-        let shaped_cache_update = cacheable.then_some(ShapedDocumentCache {
-            key,
-            lines: shaped_lines,
-        });
+        let scrollbar_geometry = scrollbar_geometry(bounds, scroll_y, max_scroll_y);
 
         EditorPrepaintState {
             paragraphs,
             line_numbers,
             lines,
-            shaped_cache_update,
             cursor,
             selections,
-            scrollbar_track: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+            scrollbar_track: scrollbar_geometry
+                .as_ref()
                 .map(|geometry| fill(geometry.track, rgb(theme.control_bg))),
-            scrollbar_thumb: scrollbar_geometry(bounds, scroll_y, max_scroll_y)
+            scrollbar_thumb: scrollbar_geometry
+                .as_ref()
                 .map(|geometry| fill(geometry.thumb, rgb(theme.control_border))),
             scroll_y,
             max_scroll_y,
@@ -370,20 +385,11 @@ impl Element for EditorElement {
             window.paint_quad(thumb);
         }
 
-        let cache = prepaint.lines.clone();
-        let shaped_cache_update = prepaint.shaped_cache_update.take();
         let scroll_y = prepaint.scroll_y;
         let max_scroll_y = prepaint.max_scroll_y;
         self.app.update(cx, |app, _cx| {
             app.last_bounds = Some(bounds);
-            app.last_lines = cache;
-            if let Some(shaped_cache_update) = shaped_cache_update {
-                if shaped_cache_update.key.edit_generation == app.edit_generation
-                    && shaped_cache_update.key.marked_range == app.marked_range
-                {
-                    app.shaped_cache = Some(shaped_cache_update);
-                }
-            }
+            app.last_lines = std::mem::take(&mut prepaint.lines);
             app.scroll_y = scroll_y;
             app.max_scroll_y = max_scroll_y;
         });
@@ -391,7 +397,7 @@ impl Element for EditorElement {
 }
 
 fn prepaint_from_shaped_lines(
-    shaped_lines: &[ShapedLogicalLine],
+    shaped_lines: &[Arc<ShapedLogicalLine>],
     text_left: Pixels,
     top: Pixels,
     line_height: Pixels,
@@ -405,7 +411,7 @@ fn prepaint_from_shaped_lines(
         for wrapped in &shaped_line.wrapped_lines {
             let paragraph_origin = point(text_left, top + line_height * visual_line_index);
             for (local_visual_index, visual_range) in
-                visual_ranges(wrapped, shaped_line.range.start)
+                visual_ranges(wrapped.as_ref(), shaped_line.range.start)
                     .into_iter()
                     .enumerate()
             {
@@ -417,12 +423,12 @@ fn prepaint_from_shaped_lines(
                     visual_index: local_visual_index,
                     global_visual_index: starting_visual_line + visual_line_index,
                     logical_line_number: shaped_line.logical_index + 1,
-                    line: wrapped.clone(),
+                    line: Arc::clone(wrapped),
                 });
                 visual_line_index += 1;
             }
             paragraphs.push(PrepaintParagraph {
-                line: wrapped.clone(),
+                line: Arc::clone(wrapped),
                 origin: paragraph_origin,
             });
         }
