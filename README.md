@@ -51,15 +51,36 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Shift+Left / Shift+Right | Extend selection |
 | Home / End | Move to line start/end |
 
-## Run
+## Requirements
+
+Draft's supported and automated build target is macOS only.
+
+- Xcode Command Line Tools: `xcode-select --install`
+- Rust via rustup
+
+`rust-toolchain.toml` pins Rust 1.96.0 with `rustfmt` and `clippy`. rustup automatically selects that toolchain in this repository. If it is not installed, run:
 
 ```sh
-cargo run
+rustup toolchain install 1.96.0 --component rustfmt --component clippy
 ```
 
 ## Development
 
-Useful local verification commands:
+Run the app locally:
+
+```sh
+cargo run --locked
+```
+
+The debug executable is written to `target/debug/Draft`. To build without running:
+
+```sh
+cargo build --locked
+```
+
+## Checks
+
+CI runs these checks:
 
 ```sh
 cargo fmt --check
@@ -68,31 +89,58 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-## Release Build
+After Cargo manifest or dependency changes, also run:
 
 ```sh
-cargo build --release
+cargo metadata --locked --no-deps
 ```
 
-Release/update builds can embed update metadata at compile time:
+## Release Build
 
-- `DRAFT_UPDATE_REPO`: GitHub repository used for release update checks, for example `kulterryan/draft-rs`
-- `DRAFT_BUILD_SHA`: commit SHA for the build
-- `DRAFT_ENABLE_UPDATES`: non-empty value enables update checks at compile time; the release workflow sets this to `"1"` so that distributed builds perform update checks
+Build the release executable:
+
+```sh
+cargo build --release --locked
+```
+
+The release executable is written to `target/release/Draft`.
 
 ## macOS App Bundle
 
 Install `cargo-bundle` once:
 
 ```sh
-cargo install cargo-bundle
+cargo install cargo-bundle --version 0.11.0 --locked
 ```
 
 Build `Draft.app` with the configured macOS icon and document bindings for `.txt`, `.md`, and `.markdown` files:
 
 ```sh
-cargo app
+cargo app --locked
 ```
+
+`cargo app --locked` is an alias for `cargo bundle --release --locked`. The app bundle is written to `target/release/bundle/osx/Draft.app`.
+
+Builds are host-native. There is no universal binary workflow.
+
+## Update Metadata
+
+Ordinary local builds disable update checks. Release/update builds can enable them by embedding metadata at compile time:
+
+- `DRAFT_ENABLE_UPDATES`: set to `1` to enable update checks
+- `DRAFT_UPDATE_REPO`: GitHub repository used for release update checks, in `owner/repository` form
+- `DRAFT_BUILD_SHA`: commit SHA for the build
+
+Build an app bundle with update metadata:
+
+```sh
+DRAFT_ENABLE_UPDATES=1 \
+DRAFT_UPDATE_REPO=owner/repository \
+DRAFT_BUILD_SHA="$(git rev-parse HEAD)" \
+cargo app --locked
+```
+
+These variables are compile-time settings; changing them requires rebuilding.
 
 ## Persistence
 
