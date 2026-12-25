@@ -14,6 +14,7 @@ Blood is pre-alpha, so its tooling may change.
 ```sh
 git clone https://github.com/kulterryan/draft-rs.git
 cd draft-rs
+blood pkg fetch
 blood run draft.main
 ```
 

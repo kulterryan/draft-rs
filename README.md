@@ -74,6 +74,12 @@ The installer verifies the toolchain archive against the release's `SHA256SUMS.t
 
 ## Development
 
+Fetch the packages pinned in `package.lock` once, and again whenever that file changes:
+
+```sh
+blood pkg fetch
+```
+
 Run the app locally:
 
 ```sh
