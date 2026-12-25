@@ -1,0 +1,160 @@
+namespace draft.core
+
+priv fn rg(start: u64, end: u64) -> Range { Range { start, end } }
+
+/// Line starts worked out from nothing but the text.
+fn scan_line_starts(s: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..s.len() { if s.byte(i) == '\n' { out.push(i + 1) } }
+    out
+}
+
+fn assert_lines(b: Buffer) {
+    assert b.line_starts() == scan_line_starts(b.text()).view_of()
+}
+
+test "ranges know their length" {
+    assert rg(2, 5).len() == 3 && !rg(2, 5).is_empty()
+    assert Range.at(4) == rg(4, 4) && Range.at(4).is_empty()
+    assert rg(5, 2).len() == 0 && rg(5, 2).is_empty()
+}
+
+test "empty buffer" {
+    let b = Buffer.new()
+    assert b.len() == 0 && b.is_empty()
+    assert b.line_count() == 1
+    assert b.line_range(0) == rg(0, 0)
+    assert b.byte_to_line(9) == 0
+    assert b.slice(3, 9) == ""
+}
+
+test "lines and ranges" {
+    let b = Buffer.from_text("a\nb\nc")
+    assert b.line_count() == 3
+    assert b.line_range(0) == rg(0, 1)
+    assert b.line_range(1) == rg(2, 3)
+    assert b.line_range(2) == rg(4, 5)
+    assert b.byte_to_line(0) == 0
+    assert b.byte_to_line(1) == 0
+    assert b.byte_to_line(2) == 1
+    assert b.byte_to_line(5) == 2
+    assert b.byte_to_line(500) == 2
+    assert b.line_end_including_newline(1) == 4
+    assert b.line_end_including_newline(2) == 5
+}
+
+test "trailing newline opens an empty line" {
+    let b = Buffer.from_text("a\n")
+    assert b.line_count() == 2
+    assert b.line_range(0) == rg(0, 1)
+    assert b.line_range(1) == rg(2, 2)
+    assert b.line_end_including_newline(0) == 2
+    assert b.line_end_including_newline(1) == 2
+}
+
+test "missing lines are empty at the end" {
+    let b = Buffer.from_text("a\nb")
+    assert b.line_range(2) == rg(3, 3)
+    assert b.line_range(std.u64.MAX) == rg(3, 3)
+    assert b.line_end_including_newline(std.u64.MAX) == 3
+}
+
+test "carriage returns stay in the line" {
+    let b = Buffer.from_text("a\r\nb")
+    assert b.line_count() == 2
+    assert b.line_range(0) == rg(0, 2)
+}
+
+test "replace splits and joins lines" {
+    let b = Buffer.from_text("a\nb\nc")
+    b.replace(1, 2, "\n\n")
+    assert b.text() == "a\n\nb\nc"
+    assert b.line_count() == 4
+    assert b.line_range(0) == rg(0, 1)
+    assert b.line_range(1) == rg(2, 2)
+    assert b.line_range(2) == rg(3, 4)
+    assert b.line_range(3) == rg(5, 6)
+
+    b.replace(1, 3, "")
+    assert b.text() == "ab\nc"
+    assert b.line_count() == 2
+    assert b.line_range(0) == rg(0, 2)
+    assert b.line_range(1) == rg(3, 4)
+}
+
+test "insert at start" {
+    let b = Buffer.from_text("a\nb")
+    b.replace(0, 0, "x\n")
+    assert b.text() == "x\na\nb"
+    assert b.line_count() == 3
+    assert b.line_range(0) == rg(0, 1)
+    assert b.line_range(1) == rg(2, 3)
+    assert b.line_range(2) == rg(4, 5)
+}
+
+test "remove newline" {
+    let b = Buffer.from_text("a\nb")
+    b.replace(1, 2, "")
+    assert b.text() == "ab"
+    assert b.line_count() == 1
+    assert b.line_range(0) == rg(0, 2)
+}
+
+test "clear buffer" {
+    let b = Buffer.from_text("a\nb")
+    b.replace(0, b.len(), "")
+    assert b.is_empty()
+    assert b.line_count() == 1
+}
+
+test "equality and clone" {
+    let a = Buffer.from_text("hello\nworld")
+    let c = a.clone()
+    assert a == c
+    c.replace(0, 0, "!")
+    assert a != c
+    assert a.text() == "hello\nworld"
+}
+
+test "replace clamps and snaps bad offsets" {
+    let b = Buffer.from_text("aé\nb")
+    // Both offsets fall inside or before é, so this inserts in front of it.
+    b.replace(2, 1, "x")
+    assert b.text() == "axé\nb"
+    b.replace(3, std.u64.MAX, "z")
+    assert b.text() == "axz"
+    b.replace(90, 99, "\n")
+    assert b.text() == "axz\n"
+    assert_lines(b)
+}
+
+test "char boundaries" {
+    let b = Buffer.from_text("a€b")
+    assert b.floor_char_boundary(2) == 1
+    assert b.floor_char_boundary(3) == 1
+    assert b.floor_char_boundary(4) == 4
+    assert b.floor_char_boundary(99) == 5
+    assert b.is_char_boundary(1) && !b.is_char_boundary(2) && b.is_char_boundary(99)
+    assert b.slice(1, 3) == ""
+    assert b.slice(2, 4) == "€"
+    assert b.slice(4, 1) == ""
+}
+
+test "random replacements match rebuilding the text" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let bits: Vec<str> = ["", "a", "\n", "é", "x\ny\n", "\n\n\n", "\r\n", "👍🏽", "long enough to leave the inline form\n"]
+    let b = Buffer.new()
+    let model = ""
+    for _ in 0..400 {
+        let x = b.floor_char_boundary(rng.below(b.len() + 1))
+        let y = b.floor_char_boundary(std.num.min(x + rng.below(12), b.len()))
+        let bit = bits[rng.below(bits.len())].clone()
+        b.replace(x, y, bit)
+        model = "${model[0..x]}$bit${model[y..model.len()]}"
+        assert b.text() == model
+        assert_lines(b)
+        let at = rng.below(b.len() + 1)
+        let line = b.byte_to_line(at)
+        assert b.line_start(line) <= at && at <= b.line_end(line)
+    }
+}

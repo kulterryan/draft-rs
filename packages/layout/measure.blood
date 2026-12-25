@@ -1,0 +1,78 @@
+namespace draft.layout
+
+/// Text measurement in the editor font. The app answers it from the platform's text engine.
+pub service Measure {
+    /// Width of one monospace cell in points.
+    fn advance() -> f32
+    /// Writes to `out` the caret x of each byte offset `at` (ascending) in the single-line `text`.
+    /// False when the text could not be measured; `out` is then ignored.
+    fn offsets(text: str, at: [u64], mut out: [f32]) -> bool
+}
+
+/// Slack for float rounding when comparing a text width to the wrap width.
+priv const EPS: f32 = 0.01
+
+/// "Not known", in the widths that are remembered.
+priv const NAN: f32 = std.f32.from_bits(0x7fc00000u32)
+
+/// "No bound", in the widths that are remembered.
+priv const NO_BOUND: f32 = std.f32.INFINITY
+
+/// The cell width, replaced by a usable value when the font reports nonsense.
+priv fn cell_width() -> f32 needs { Measure } {
+    let a = Measure.advance()
+    if a > 0.01 && a < 10000.0 { a } else { 9.0 }
+}
+
+/// Whether every byte of `b[from..to]` is printable ASCII, so its width is a whole number of cells.
+priv fn printable(b: [u8], from: u64, to: u64) -> bool {
+    let i = from
+    while i + 16 <= to {
+        let m = std.simd.u8x16.in_range(std.simd.u8x16.load(b, i), 32u8, 126u8)
+        if std.simd.boolx16.bitmask(m) != 0xFFFFu32 { return false }
+        i += 16
+    }
+    while i < to {
+        if b[i] < 32u8 || b[i] > 126u8 { return false }
+        i += 1
+    }
+    true
+}
+
+/// `off` clamped to `text` and moved back to a char boundary.
+priv fn snap(text: str, off: u64) -> u64 {
+    if off >= text.len() { text.len() } else { text.floor_char_boundary(off) }
+}
+
+/// The caret x of each offset `at` in `text`; whole cells if the service cannot measure it.
+priv fn measure_into(text: str, at: [u64], mut xs: Vec<f32>) needs { Measure } {
+    xs.clear()
+    for _ in 0..at.len() { xs.push(0.0) }
+    if Measure.offsets(text, at, mut xs) { return }
+    let cell = cell_width()
+    let cells: u64 = 0
+    let pos: u64 = 0
+    for k in 0..at.len() {
+        while pos < at[k] && pos < text.len() {
+            let c = text.cluster_at(pos)
+            cells += std.num.max(c.width, 1u64)
+            pos = c.end
+        }
+        xs[k] = cells.to_f32() * cell
+    }
+}
+
+/// Whether `c` is a character that stands alone as one cluster and whose advance does not depend
+/// on its neighbours: no marks, joiners, variation selectors, emoji, or text that runs right to
+/// left or needs shaping. Anything else is left to the host.
+priv fn lone_char(c: u32) -> bool {
+    (c >= 0xA1u32 && c <= 0x24Fu32 && c != 0xADu32)
+        || (c >= 0x370u32 && c <= 0x482u32) || (c >= 0x48Au32 && c <= 0x52Fu32)
+        || (c >= 0x2010u32 && c <= 0x2027u32) || (c >= 0x2030u32 && c <= 0x2044u32)
+        || (c >= 0x2190u32 && c <= 0x21FFu32) || (c >= 0x2500u32 && c <= 0x25FFu32)
+        || (c >= 0x3000u32 && c <= 0x3029u32) || (c >= 0x3031u32 && c <= 0x303Fu32)
+        || (c >= 0x3041u32 && c <= 0x3096u32) || (c >= 0x309Bu32 && c <= 0x30FFu32)
+        || (c >= 0x3400u32 && c <= 0x4DBFu32) || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xAC00u32 && c <= 0xD7A3u32)
+        || (c >= 0xFF01u32 && c <= 0xFF9Du32) || (c >= 0xFFE0u32 && c <= 0xFFE6u32)
+}

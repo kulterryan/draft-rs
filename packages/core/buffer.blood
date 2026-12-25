@@ -1,0 +1,151 @@
+namespace draft.core
+
+/// A half-open span `start..end` of UTF-8 byte offsets.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// A range with nothing in it at `at`.
+pub fn Range.at(at: u64) -> Range { Range { start: at, end: at } }
+
+pub fn Range.is_empty(r: Range) -> bool { r.start >= r.end }
+
+/// Bytes covered; 0 when the range is inverted.
+pub fn Range.len(r: Range) -> u64 { if r.end > r.start { r.end - r.start } else { 0 } }
+
+/// Contiguous UTF-8 text plus the byte offset where each line starts.
+/// There is always at least one line, even when the text is empty.
+pub struct Buffer {
+    priv content: str,
+    /// Always holds at least the first line's 0, in increasing order.
+    priv starts: Vec<u64>,
+    /// Block reused by the next edit, so typing does not allocate the whole text each time.
+    priv spare: str,
+}
+
+pub fn Buffer.new() -> Buffer { Buffer.from_text("") }
+
+pub fn Buffer.from_text(move text: str) -> Buffer {
+    let starts: Vec<u64> = [0]
+    push_line_starts(mut starts, text, 0)
+    Buffer { content: move text, starts, spare: "" }
+}
+
+pub fn Buffer.text(b: Buffer) -> view str { b.content }
+
+pub fn Buffer.len(b: Buffer) -> u64 { b.content.len() }
+
+pub fn Buffer.is_empty(b: Buffer) -> bool { b.content.is_empty() }
+
+pub fn Buffer.line_count(b: Buffer) -> u64 { b.starts.len() }
+
+/// Offsets where lines start, first line included.
+pub fn Buffer.line_starts(b: Buffer) -> [u64] { b.starts.view_of() }
+
+/// Where line `i` starts, or the text's end when there is no such line.
+pub fn Buffer.line_start(b: Buffer, i: u64) -> u64 {
+    if i < b.starts.len() { b.starts[i] } else { b.len() }
+}
+
+/// Where line `i` ends, before its `\n`.
+pub fn Buffer.line_end(b: Buffer, i: u64) -> u64 {
+    let n = b.starts.len()
+    if i < n && i + 1 < n { b.starts[i + 1] - 1 } else { b.len() }
+}
+
+/// Where line `i` ends, after its `\n` if it has one.
+pub fn Buffer.line_end_including_newline(b: Buffer, i: u64) -> u64 {
+    let n = b.starts.len()
+    if i < n && i + 1 < n { b.starts[i + 1] } else { b.len() }
+}
+
+/// Line `i` without its `\n`.
+pub fn Buffer.line_range(b: Buffer, i: u64) -> Range {
+    Range { start: b.line_start(i), end: b.line_end(i) }
+}
+
+/// The 0-based line holding `off`; offsets past the end belong to the last line.
+pub fn Buffer.byte_to_line(b: Buffer, off: u64) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = b.starts.len()) {
+        if hi - lo <= 1 { break lo }
+        let mid = lo + (hi - lo) / 2
+        if b.starts[mid] <= off { continue(mid, hi) } else { continue(lo, mid) }
+    }
+}
+
+/// The text in `start..end`, clamped to the text and snapped down to char boundaries.
+pub fn Buffer.slice(b: Buffer, start: u64, end: u64) -> view str {
+    let hi = b.floor_char_boundary(end)
+    let lo = std.num.min(b.floor_char_boundary(start), hi)
+    b.content[lo..hi]
+}
+
+/// The nearest char boundary at or before `off`, at most the text's length.
+pub fn Buffer.floor_char_boundary(b: Buffer, off: u64) -> u64 { b.content.floor_char_boundary(off) }
+
+/// Whether `off` splits no character; offsets past the end count as boundaries.
+pub fn Buffer.is_char_boundary(b: Buffer, off: u64) -> bool {
+    off >= b.len() || b.content.is_char_boundary(off)
+}
+
+/// Replaces `start..end` (clamped and snapped like `slice`) with `text`.
+pub fn Buffer.replace(mut b: Buffer, start: u64, end: u64, text: str) {
+    let lo = b.floor_char_boundary(start)
+    let hi = std.num.max(b.floor_char_boundary(end), lo)
+    let first = b.byte_to_line(lo) + 1
+    let last = b.byte_to_line(hi) + 1
+    let len = b.len()
+
+    if lo == len {
+        b.content.push(text)
+    } else {
+        std.text.clear(mut b.spare)
+        std.text.reserve(mut b.spare, len - (hi - lo) + text.len())
+        b.spare.push(b.content[0..lo])
+        b.spare.push(text)
+        b.spare.push(b.content[hi..len])
+        std.mem.swap(mut b.content, mut b.spare)
+    }
+
+    let added: Vec<u64> = []
+    push_line_starts(mut added, text, lo)
+    resize_gap(mut b.starts, first, last, added.len())
+    for i in 0..added.len() { b.starts[first + i] = added[i] }
+    if text.len() != hi - lo {
+        // Every later start is at least `hi`, so subtracting first cannot underflow.
+        for i in first + added.len()..b.starts.len() {
+            b.starts[i] = b.starts[i] - hi + lo + text.len()
+        }
+    }
+}
+
+/// Appends the start of each line that a `\n` in `text` opens, when `text` sits at `base`.
+priv fn push_line_starts(mut out: Vec<u64>, text: str, base: u64) {
+    let n = text.len()
+    let at: u64 = 0
+    while at < n {
+        let hit = std.text.find_byte_in(text, at, n, '\n')
+        if hit < n { out.push(base + hit + 1) }
+        at = hit + 1
+    }
+}
+
+/// Makes `v[from..to]` hold `count` items by shifting the tail; the gap's contents are stale.
+priv fn resize_gap(mut v: Vec<u64>, from: u64, to: u64, count: u64) {
+    let old = v.len()
+    let tail = old - to
+    let end = from + count
+    if end > to {
+        for _ in to..end { v.push(0) }
+        v.copy_within(end, to, tail)
+    } else if end < to {
+        v.copy_within(end, to, tail)
+        v.truncate(end + tail)
+    }
+}
+
+impl Eq for Buffer {
+    fn eq(a: Self, b: Self) -> bool { a.content == b.content }
+}

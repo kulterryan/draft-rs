@@ -1,0 +1,504 @@
+namespace draft.core
+
+fn doc(s: str) -> Document { Document.from_text(s.clone(), .None, false) }
+
+test "a new document is clean and empty" {
+    let d = Document.new()
+    assert d.text() == "" && !d.is_dirty() && d.path() is .None
+    assert d.selection() == Range.at(0) && d.current_line() == 1
+    assert !d.can_undo() && !d.can_redo() && d.marked() is .None && !d.is_dragging()
+    assert !d.undo() && !d.redo() && !d.backspace() && !d.delete_forward()
+    assert d.cut() == "" && !d.is_dirty() && d.rev() == 0
+}
+
+test "path" {
+    let d = Document.from_text("x", .Some("/a.txt"), false)
+    assert d.path() == Option.Some("/a.txt")
+    d.set_path(.None)
+    assert d.path() is .None
+    assert d.buffer().line_count() == 1
+}
+
+// Selection.
+
+test "moving clamps and reports changes" {
+    let d = doc("aé\nb")
+    assert !d.move_to(0)
+    assert d.move_to(99) && d.cursor() == 5 && d.current_line() == 2
+    assert !d.move_to(5)
+    assert d.move_to(2) && d.cursor() == 1
+}
+
+test "selecting past the anchor flips direction" {
+    let d = doc("abcdef")
+    let _ = d.move_to(3)
+    assert d.select_to(5) && d.selection() == rg(3, 5) && !d.is_reversed()
+    assert d.select_to(1) && d.selection() == rg(1, 3) && d.is_reversed()
+    assert d.cursor() == 1 && d.anchor() == 3
+    assert d.select_to(3) && d.selection() == Range.at(3)
+    assert d.select_to(4) && d.selection() == rg(3, 4) && !d.is_reversed()
+    assert d.selected_text() == "d"
+}
+
+test "set_selection normalizes its input" {
+    let d = doc("abcdef")
+    let _ = d.set_selection(rg(4, 2), true)
+    assert d.selection() == Range.at(4) && !d.is_reversed()
+    let _ = d.set_selection(rg(2, 99), true)
+    assert d.selection() == rg(2, 6) && d.is_reversed()
+}
+
+test "select_to_range extends from the anchor" {
+    let d = doc("abcdefgh")
+    let _ = d.move_to(4)
+    let _ = d.select_to_range(rg(1, 3))
+    assert d.selection() == rg(1, 4) && d.is_reversed()
+    let _ = d.select_to_range(rg(5, 7))
+    assert d.selection() == rg(4, 7) && !d.is_reversed()
+    let _ = d.select_to_range(rg(2, 6))
+    assert d.selection() == rg(2, 6)
+}
+
+test "arrows collapse a selection and step over clusters" {
+    let d = doc("a👨‍👩‍👧b")
+    let end = d.text().len()
+    assert d.right(false) && d.right(false) && d.cursor() == end - 1
+    assert d.left(false) && d.cursor() == 1
+    assert d.right(true) && d.selection() == rg(1, end - 1)
+    assert d.left(false) && d.selection() == Range.at(1)
+    assert d.select_all() && !d.is_reversed()
+    assert d.right(false) && d.selection() == Range.at(end)
+    assert !d.right(false)
+    assert d.left(true) && d.is_reversed() && d.selection() == rg(end - 1, end)
+}
+
+test "home, end and document ends" {
+    let d = doc("ab\ncde\n")
+    let _ = d.move_to(4)
+    assert d.home(false) && d.cursor() == 3
+    assert d.end(true) && d.selection() == rg(3, 6)
+    assert d.doc_end(false) && d.cursor() == 7 && !d.home(false) && !d.end(false)
+    assert d.doc_start(true) && d.selection() == rg(0, 7) && d.is_reversed()
+}
+
+test "vertical moves limit and snap the column" {
+    let d = doc("abcd\né\nxyz")
+    let _ = d.move_to(4)
+    assert d.vertical(1, false) && d.cursor() == 7
+    let _ = d.move_to(1)
+    assert d.vertical(1, false) && d.cursor() == 5
+    let _ = d.move_to(4)
+    assert d.vertical(2, true) && d.selection() == rg(4, 11)
+    assert d.vertical(std.i64.MIN, false) && d.cursor() == 3
+    assert d.vertical(std.i64.MAX, false) && d.cursor() == 11
+    assert !d.vertical(1, false) && !d.vertical(0, false)
+}
+
+// Pointer.
+
+test "click places the cursor and drag selects characters" {
+    let d = doc("foo bar baz")
+    assert !d.drag_to(4)
+    assert d.click(4, 1, false) && d.is_dragging() && d.cursor() == 4
+    assert d.drag_to(6) && d.selection() == rg(4, 6)
+    assert d.drag_to(1) && d.selection() == rg(1, 4) && d.is_reversed()
+    d.end_drag()
+    assert !d.is_dragging() && !d.drag_to(9) && d.selection() == rg(1, 4)
+    assert d.click(9, 1, true) && d.selection() == rg(4, 9)
+}
+
+test "double click drags by word and keeps the first word" {
+    let d = doc("foo bar baz")
+    assert d.click(5, 2, false) && d.selection() == rg(4, 7)
+    assert d.drag_to(9) && d.selection() == rg(4, 11) && !d.is_reversed()
+    assert d.drag_to(1) && d.selection() == rg(0, 7) && d.is_reversed()
+    assert d.drag_to(5) && d.selection() == rg(4, 7)
+}
+
+test "triple click drags by paragraph" {
+    let d = doc("a\nb\n\nc\n\nd")
+    assert d.click(5, 3, false) && d.selection() == rg(5, 7)
+    assert d.drag_to(0) && d.selection() == rg(0, 7) && d.is_reversed()
+    assert d.drag_to(8) && d.selection() == rg(5, 9)
+    assert d.click(8, 7, false) && d.selection() == rg(8, 9)
+}
+
+test "shift with a double or triple click extends from the anchor" {
+    let d = doc("foo bar baz\n\nx")
+    let _ = d.move_to(5)
+    assert d.click(9, 2, true) && d.selection() == rg(5, 11)
+    assert d.drag_to(1) && d.selection() == rg(0, 5) && d.is_reversed()
+    d.end_drag()
+    assert d.click(13, 3, true) && d.selection() == rg(5, 14)
+}
+
+// Editing and undo.
+
+test "typing, deleting and undoing" {
+    let d = doc("ab")
+    let _ = d.move_to(1)
+    assert d.insert("é") && d.text() == "aéb" && d.cursor() == 3 && d.is_dirty()
+    assert d.backspace() && d.text() == "ab" && d.cursor() == 1
+    assert d.delete_forward() && d.text() == "a"
+    assert !d.delete_forward()
+    assert d.undo() && d.text() == "ab"
+    assert d.undo() && d.text() == "aéb"
+    assert d.undo() && d.text() == "ab" && !d.is_dirty() && !d.can_undo()
+    assert d.redo() && d.redo() && d.redo() && d.text() == "a" && !d.can_redo()
+}
+
+test "undo restores the selection the edit replaced" {
+    let d = doc("hello")
+    let _ = d.set_selection(rg(1, 4), true)
+    let _ = d.insert("X")
+    let _ = d.undo()
+    assert d.selection() == rg(1, 4) && d.is_reversed()
+    // Deleting selects the grapheme first, and that is the state undo returns to.
+    let _ = d.move_to(5)
+    let _ = d.backspace()
+    let _ = d.undo()
+    assert d.selection() == rg(4, 5) && d.is_reversed()
+}
+
+test "redo restores the selection from when undo ran" {
+    let d = doc("hello")
+    let _ = d.insert("X")
+    let _ = d.move_to(3)
+    let _ = d.undo()
+    assert d.selection() == Range.at(0)
+    let _ = d.redo()
+    assert d.selection() == Range.at(3)
+    let _ = d.undo()
+    assert d.selection() == Range.at(0)
+}
+
+test "a new edit clears redo and a no-op does not" {
+    let d = doc("abc")
+    let _ = d.insert("x")
+    let _ = d.undo()
+    let _ = d.set_selection(rg(0, 1), false)
+    let rev = d.rev()
+    assert !d.insert("a") && d.cursor() == 1
+    assert d.can_redo() && !d.can_undo() && !d.is_dirty() && d.rev() == rev
+    assert d.insert("y") && !d.can_redo() && d.rev() != rev
+}
+
+test "cut takes the selection" {
+    let d = doc("foo bar")
+    assert d.cut() == ""
+    let _ = d.set_selection(rg(0, 4), false)
+    assert d.cut() == "foo " && d.text() == "bar" && d.cursor() == 0
+    let _ = d.undo()
+    assert d.text() == "foo bar" && d.selection() == rg(0, 4)
+}
+
+test "rev changes on undo and redo" {
+    let d = doc("a")
+    let _ = d.insert("b")
+    let one = d.rev()
+    let _ = d.undo()
+    let two = d.rev()
+    let _ = d.redo()
+    assert one != two && two != d.rev() && one != d.rev() && one != 0
+    let before = d.rev()
+    let _ = d.select_all()
+    assert d.rev() == before
+}
+
+// Dirty.
+
+test "undoing around a save" {
+    let d = doc("a")
+    let _ = d.insert("1")
+    d.mark_saved()
+    assert !d.is_dirty()
+    let _ = d.insert("2")
+    assert d.is_dirty()
+    let _ = d.undo()
+    assert !d.is_dirty()
+    let _ = d.undo()
+    assert d.is_dirty()
+    let _ = d.redo()
+    assert !d.is_dirty()
+    let _ = d.redo()
+    assert d.is_dirty()
+}
+
+test "a saved state lost to a new edit cannot come back clean" {
+    let d = doc("")
+    let _ = d.insert("1")
+    d.mark_saved()
+    let _ = d.undo()
+    let _ = d.insert("2")
+    assert d.is_dirty()
+    let _ = d.undo()
+    assert d.is_dirty()
+}
+
+test "a document restored dirty stays dirty until saved" {
+    let d = Document.from_text("a", .None, true)
+    assert d.is_dirty()
+    let _ = d.insert("b")
+    let _ = d.undo()
+    assert d.is_dirty()
+    d.mark_saved()
+    assert !d.is_dirty()
+    let _ = d.redo()
+    assert d.is_dirty()
+}
+
+// Composition.
+
+test "a composition is one undo step" {
+    let d = doc("ab")
+    let _ = d.set_selection(rg(0, 1), true)
+    assert d.compose("n", 1) && d.text() == "nb" && d.marked() == Option.Some(rg(0, 1))
+    assert d.compose("ni", 1) && d.cursor() == 1 && d.can_undo() && d.is_dirty()
+    assert !d.compose("ni", 2) && d.cursor() == 2
+    assert d.insert("你") && d.text() == "你b" && d.marked() is .None && d.cursor() == 3
+    assert d.undo() && d.text() == "ab" && d.selection() == rg(0, 1) && d.is_reversed()
+    assert !d.can_undo() && !d.is_dirty()
+    assert d.redo() && d.text() == "你b" && d.marked() is .None
+}
+
+test "a cancelled composition leaves no trace" {
+    let d = doc("abc")
+    let _ = d.insert("x")
+    let _ = d.undo()
+    let _ = d.set_selection(rg(1, 3), true)
+    let _ = d.compose("é", 1)
+    assert d.cursor() == 1 && !d.can_redo()
+    assert d.compose("", 0) && d.text() == "abc"
+    assert d.selection() == rg(1, 3) && d.is_reversed() && d.marked() is .None
+    assert !d.is_dirty() && !d.can_undo() && d.can_redo()
+    assert !d.compose("", 0) && d.text() == "abc" && d.selection() == rg(1, 3)
+}
+
+test "committing what was already there is no edit" {
+    let d = doc("abc")
+    let _ = d.set_selection(rg(0, 1), false)
+    let _ = d.compose("z", 1)
+    assert d.insert("a") && d.text() == "abc"
+    assert !d.is_dirty() && !d.can_undo()
+}
+
+test "undo and click accept a running composition" {
+    let d = doc("abc")
+    let _ = d.compose("xy", 2)
+    assert d.undo() && d.text() == "abc" && d.marked() is .None
+    assert d.redo() && d.text() == "xyabc"
+    let _ = d.compose("q", 1)
+    assert !d.redo() && d.text() == "xyqabc" && d.can_undo()
+    let _ = d.compose("w", 1)
+    assert d.click(4, 1, false) && d.marked() is .None && d.text() == "xyqwabc"
+    assert d.compose("k", 1) && d.unmark() && !d.unmark()
+    assert d.undo() && d.text() == "xyqwabc"
+}
+
+test "saving during a composition" {
+    let d = doc("")
+    let _ = d.compose("a", 1)
+    d.mark_saved()
+    assert !d.is_dirty()
+    let _ = d.compose("ab", 2)
+    assert d.is_dirty()
+    let _ = d.compose("", 0)
+    assert d.is_dirty() && d.text() == ""
+}
+
+test "backspace during a composition removes it" {
+    let d = doc("abc")
+    let _ = d.move_to(1)
+    let _ = d.compose("xy", 1)
+    assert d.backspace() && d.text() == "abc" && d.cursor() == 1 && !d.can_undo()
+}
+
+// Random edits against whole-text snapshots.
+
+struct Snap { text: str, range: Range, reversed: bool, id: u64 }
+
+fn clusters_end(s: str, from: u64) -> u64 { if from < s.len() { std.text.next_grapheme(s, from) } else { from } }
+
+/// The last cluster start before `to`, found by walking the whole prefix.
+fn clusters_start(s: str, to: u64) -> u64 {
+    let head = s[0..to]
+    let at: u64 = 0
+    while at < to {
+        let next = std.text.next_grapheme(head, at)
+        if next >= to { break }
+        at = next
+    }
+    at
+}
+
+fn assert_valid(d: Document) {
+    assert_lines(d.buffer())
+    let r = d.selection()
+    assert r.start <= r.end && r.end <= d.text().len()
+    assert d.text().is_char_boundary(r.start) && d.text().is_char_boundary(r.end)
+    if d.marked() is .Some(m) {
+        assert m.start < m.end && d.text().is_char_boundary(m.start) && d.text().is_char_boundary(m.end)
+    }
+}
+
+test "random edits, undos and redos match snapshots" (seed: u64) {
+    let rng = std.rand.seeded(seed + 1000)
+    let bits: Vec<str> = [
+        "", "a", "word", " ", "\n", "\r\n", "\n\n x\n", "é", "\u{301}", "\u{200d}", "👩", "👍🏽", "🇫", "日本",
+        "a much longer pasted line of text\nand a second one",
+    ]
+    let d = doc("start\nhere é\n")
+    let now = Snap { text: d.text().to_owned(), range: Range.at(0), reversed: false, id: 0 }
+    let undos: Vec<Snap> = []
+    let redos: Vec<Snap> = []
+    let ids: u64 = 0
+    let saved: u64 = 0
+    for _ in 0..600 {
+        let bit = bits[rng.below(bits.len())].clone()
+        let off = rng.below(d.text().len() + 3)
+        let op = rng.below(20)
+        let rev = d.rev()
+        // Selection and pointer moves are trusted here; only their validity is checked below.
+        if op == 0 { let _ = d.move_to(off) }
+        else if op == 1 { let _ = d.select_to(off) }
+        else if op == 2 { let _ = d.set_selection(rg(off, off + rng.below(9)), rng.below(2) == 0) }
+        else if op == 3 { let _ = d.vertical(rng.below(7).to_i64() - 3, rng.below(2) == 0) }
+        else if op == 4 { let _ = d.left(rng.below(2) == 0) }
+        else if op == 5 { let _ = d.right(rng.below(2) == 0) }
+        else if op == 6 { let _ = d.click(off, rng.below(5).to_u32(), rng.below(2) == 0) }
+        else if op == 7 { let _ = d.drag_to(off) }
+        else if op == 8 { d.mark_saved(); saved = now.id }
+        else if op == 9 {
+            let before = d.selection()
+            let _ = d.compose("n", 0)
+            let _ = d.compose("ni\u{301}", off)
+            assert_valid(d)
+            let _ = d.compose("", 0)
+            assert d.selection() == before
+            rev = d.rev()
+        }
+        now.range = d.selection()
+        now.reversed = d.is_reversed()
+
+        if op == 10 || op == 11 {
+            let done = d.undo()
+            let last = undos.try_pop()
+            assert done == last.is_some()
+            if move last is .Some(s) { redos.push(move now); now = move s }
+        } else if op == 12 {
+            let done = d.redo()
+            let last = redos.try_pop()
+            assert done == last.is_some()
+            if move last is .Some(s) { undos.push(move now); now = move s }
+        } else if op > 12 {
+            let r = now.range
+            let text = bit
+            if op == 13 || op == 14 {
+                text = ""
+                if r.is_empty() {
+                    r = if op == 13 {
+                        Range { start: clusters_start(now.text, r.start), end: r.end }
+                    } else {
+                        Range { start: r.start, end: clusters_end(now.text, r.end) }
+                    }
+                    now.reversed = if r.is_empty() { now.reversed } else { op == 13 }
+                    now.range = r
+                }
+            } else if op == 15 { text = "" }
+
+            let next = "${now.text[0..r.start]}$text${now.text[r.end..now.text.len()]}"
+            let changes = now.text[r.start..r.end] != text
+            if op == 13 { assert d.backspace() == changes }
+            else if op == 14 { assert d.delete_forward() == changes }
+            else if op == 15 { assert d.cut() == now.text[r.start..r.end] }
+            else if op == 16 {
+                let _ = d.compose("x", 1)
+                let _ = d.compose("xyz\n", 9)
+                assert_valid(d)
+                let _ = d.insert(text)
+                rev = if changes { rev } else { d.rev() }
+            } else { assert d.insert(text) == changes }
+
+            let id = now.id
+            let now_reversed = now.reversed
+            if changes {
+                undos.push(move now)
+                redos.clear()
+                ids = ids + 1
+                id = ids
+            }
+            now = Snap { text: next, range: Range.at(r.start + text.len()), reversed: op == 15 && r.is_empty() && now_reversed, id }
+        }
+
+        assert d.text() == now.text
+        assert d.selection() == now.range && d.is_reversed() == now.reversed
+        assert d.is_dirty() == (now.id != saved)
+        assert d.can_undo() == (undos.len() > 0) && d.can_redo() == (redos.len() > 0)
+        if op < 10 { assert d.rev() == rev }
+        assert_valid(d)
+    }
+    while d.undo() {}
+    assert d.text() == "start\nhere é\n"
+}
+
+// Line ends and clusters.
+
+test "end and vertical keep the caret out of a CRLF" {
+    let d = doc("ab\r\ncd")
+    let _ = d.end(false)
+    assert d.cursor() == 2
+    let _ = d.insert("X")
+    assert d.text() == "abX\r\ncd"
+    let _ = d.end(true)
+    assert d.selection() == rg(3, 3)
+
+    let v = doc("abcdef\nxy\r\nz")
+    let _ = v.move_to(6)
+    let _ = v.vertical(1, false)
+    assert v.cursor() == 9
+    let _ = v.insert("Q")
+    assert v.text() == "abcdef\nxyQ\r\nz"
+}
+
+test "a lone CR is ordinary text" {
+    let d = doc("a\rb\ncd")
+    let _ = d.end(false)
+    assert d.cursor() == 3
+    let e = doc("a\r")
+    let _ = e.end(false)
+    assert e.cursor() == 2
+}
+
+test "vertical never lands inside a cluster" {
+    let d = doc("0123456789\ne\u{301}x")
+    let _ = d.move_to(1)
+    let _ = d.vertical(1, false)
+    assert d.cursor() == 11
+    let f = doc("0123456789\n👨‍👩‍👧")
+    let _ = f.move_to(4)
+    let _ = f.vertical(1, false)
+    assert f.cursor() == 11
+}
+
+test "backspace and delete from inside a cluster remove the whole cluster" {
+    // Typing a base letter in front of a lone mark leaves the caret between them.
+    for forward in [false, true] {
+        let d = doc("\u{301}z")
+        let _ = d.insert("e")
+        assert d.text() == "e\u{301}z" && d.cursor() == 1
+        let _ = if forward { d.delete_forward() } else { d.backspace() }
+        assert d.text() == "z" && d.cursor() == 0
+    }
+    let r = doc("\u{301}z")
+    let _ = r.insert("e")
+    let _ = r.right(false)
+    assert r.cursor() == 3
+}
+
+test "double click picks a whole accented word" {
+    let d = doc("cafe\u{301} ok")
+    let _ = d.click(1, 2, false)
+    assert d.selection() == rg(0, 6)
+    let _ = d.click(6, 2, false)
+    assert d.selection() == rg(0, 6)
+}

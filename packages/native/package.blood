@@ -1,0 +1,13 @@
+/// AppKit bridge for what `ui` does not expose: app menus, alerts, right-click, Finder opens.
+Package {
+    name: "draft.native"
+    caps: []
+    ffi: Ffi {
+        symbols: ["draft_*"]
+        macos: Link {
+            c_sources: ["mac/draft_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation"]
+        }
+    }
+}

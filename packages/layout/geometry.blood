@@ -1,0 +1,118 @@
+namespace draft.layout
+
+/// A rectangle in points, y down.
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// Whether the point is in the rectangle, edges included.
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+/// The scrollbar, relative to the editor's top left corner.
+@derive(Copy, Eq, Show)
+pub struct Scrollbar { pub track: Rect, pub thumb: Rect }
+
+/// Width kept free of text for the scrollbar.
+pub const SCROLLBAR_RESERVED: f32 = 14.0
+
+/// The furthest a document of `rows` rows can scroll.
+pub fn max_scroll(rows: u64, line_h: f32, view_h: f32) -> f32 {
+    std.num.max(std.num.max(rows, 1u64).to_f32() * line_h - view_h, 0.0)
+}
+
+/// `scroll_y` limited to `0..=max`.
+pub fn clamp_scroll(scroll_y: f32, max: f32) -> f32 {
+    std.num.max(std.num.min(scroll_y, max), 0.0)
+}
+
+/// `y` limited to a view `view_h` tall.
+pub fn clamp_y(y: f32, view_h: f32) -> f32 { clamp_scroll(y, view_h) }
+
+/// The scroll position nearest `scroll_y` that shows the whole of row `row`.
+pub fn reveal_row(scroll_y: f32, row: u64, line_h: f32, view_h: f32, max: f32) -> f32 {
+    let top = row.to_f32() * line_h
+    let bottom = top + line_h
+    // A view shorter than a row shows its top; otherwise each call would undo the last one.
+    let to = if top < scroll_y || view_h < line_h { top } else if bottom > scroll_y + view_h { bottom - view_h } else { scroll_y }
+    clamp_scroll(to, max)
+}
+
+/// The rows `first..end` that are at least partly in view.
+pub fn visible_rows(scroll_y: f32, view_h: f32, line_h: f32, count: u64) -> (u64, u64) {
+    if !(line_h > 0.0) || !(view_h > 0.0) { return (0, 0) }
+    let top = std.num.max(scroll_y, 0.0)
+    let first = std.num.min((top / line_h).floor().to_u64(), count)
+    let end = std.num.min(((top + view_h) / line_h).ceil().to_u64(), count)
+    (first, std.num.max(end, first))
+}
+
+/// The scrollbar of a `view_w` by `view_h` editor, or `.None` when everything fits.
+pub fn scrollbar(view_w: f32, view_h: f32, scroll_y: f32, max: f32) -> Option<Scrollbar> {
+    let track = Rect { x: view_w - 10.0, y: 2.0, w: 8.0, h: view_h - 4.0 }
+    if !(max > 0.0) || !(track.h > 0.0) { return .None }
+    let h = std.num.min(std.num.max(track.h * (view_h / (view_h + max)), 24.0), track.h)
+    let y = track.y + (track.h - h) * (clamp_scroll(scroll_y, max) / max)
+    .Some(Scrollbar { track, thumb: Rect { y, h, ..track } })
+}
+
+/// The scroll position that puts the thumb's top at `pointer_y - grab_y`, where `grab_y` is how
+/// far below the thumb's top the drag started. `.None` when the thumb fills the track.
+pub fn scroll_for_thumb(bar: Scrollbar, pointer_y: f32, grab_y: f32, max: f32) -> Option<f32> {
+    let travel = bar.track.h - bar.thumb.h
+    if !(travel > 0.0) { return .None }
+    let top = clamp_scroll(pointer_y - grab_y - bar.track.y, travel)
+    .Some(clamp_scroll(max * (top / travel), max))
+}
+
+/// The scroll position one page up or down: a view less one row, and at least one row.
+pub fn page_scroll(scroll_y: f32, up: bool, view_h: f32, line_h: f32, max: f32) -> f32 {
+    let page = std.num.max(view_h - line_h, line_h)
+    clamp_scroll(if up { scroll_y - page } else { scroll_y + page }, max)
+}
+
+/// The next scroll position while a drag holds the pointer at `y`, one row towards it when it is
+/// above or below the view. `.None` when there is nothing to scroll.
+pub fn autoscroll(y: f32, view_h: f32, scroll_y: f32, line_h: f32, max: f32) -> Option<f32> {
+    let to = clamp_scroll(if y < 0.0 { scroll_y - line_h } else if y > view_h { scroll_y + line_h } else { scroll_y }, max)
+    if to == scroll_y { .None } else { .Some(to) }
+}
+
+/// Width of the line number column.
+pub fn gutter_width(line_count: u64, show: bool) -> f32 {
+    if !show { return 0.0 }
+    let digits: u64 = 1
+    let n = line_count / 10
+    while n > 0 {
+        digits += 1
+        n = n / 10
+    }
+    16.0 + digits.to_f32() * 8.0
+}
+
+/// Width text wraps at. Leaves room for the scrollbar unless the view is too narrow for both.
+pub fn wrap_width(view_w: f32, gutter: f32) -> f32 {
+    let full = std.num.max(view_w - gutter, 1.0)
+    if view_w > gutter + SCROLLBAR_RESERVED + 1.0 { full - SCROLLBAR_RESERVED } else { full }
+}
+
+/// The width of each tab, 72 to 180 points, and of the strip that holds them.
+pub fn tab_widths(count: u64, viewport_w: f32) -> (f32, f32) {
+    if count == 0 { return (0.0, 0.0) }
+    let n = count.to_f32()
+    // 16 of padding, 32 for the new tab button and a gap of 4.
+    let room = std.num.max(viewport_w - 52.0, 0.0)
+    let gaps = 4.0 * (n - 1.0)
+    let tab = std.num.clamp(std.num.max(room - gaps, 0.0) / n, 72.0, 180.0)
+    (tab, std.num.min(tab * n + gaps, room))
+}
+
+/// Where to put a `w` by `h` menu opened at `(x, y)` so that it stays 8 points inside a `vw` by
+/// `vh` window. A menu that does not fit keeps its top left corner in view.
+pub fn menu_position(x: f32, y: f32, w: f32, h: f32, vw: f32, vh: f32) -> (f32, f32) {
+    (menu_axis(x, w, vw), menu_axis(y, h, vh))
+}
+
+priv fn menu_axis(at: f32, size: f32, view: f32) -> f32 {
+    std.num.min(std.num.max(at, 8.0), std.num.max(view - size - 8.0, 8.0))
+}

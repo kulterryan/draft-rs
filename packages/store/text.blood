@@ -1,0 +1,74 @@
+/// Text helpers with Rust `str` semantics, which the on-disk formats were defined by.
+namespace draft.store
+
+/// The line starting at `at`, moving `at` past its `\n`, or `.None` at the end of `s`.
+/// Like Rust's `lines`, drops one `\r` only when a `\n` follows it.
+priv fn next_line(s: str, mut at: u64) -> Option<view str> {
+    let start = at
+    if start >= s.len() { return .None }
+    let end = s.find_from("\n", start) ?? s.len()
+    if end == s.len() {
+        at = end
+        return .Some(s[start..end])
+    }
+    at = end + 1
+    if end > start && s.byte(end - 1) == '\r' { .Some(s[start..end - 1]) } else { .Some(s[start..end]) }
+}
+
+/// What follows `prefix` in `s`, or `.None` when `s` does not start with it.
+priv fn after_prefix(s: str, prefix: str) -> Option<view str> {
+    if s.starts_with(prefix) { .Some(s[prefix.len()..s.len()]) } else { .None }
+}
+
+/// `s` without surrounding Unicode whitespace (`std.text.trim_view` only drops ASCII).
+priv fn trim_unicode(s: str) -> view str {
+    let start = s.len()
+    let end = 0u64
+    let at = 0u64
+    for c in s.chars() {
+        let next = at + utf8_width(c)
+        if !is_space(c) {
+            if start > at { start = at }
+            end = next
+        }
+        at = next
+    }
+    if end == 0 { s[0..0] } else { s[start..end] }
+}
+
+priv fn utf8_width(c: u32) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// Unicode `White_Space`, the set Rust's `char::is_whitespace` uses.
+priv fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F
+        || c == 0x205F || c == 0x3000
+}
+
+/// Whether `s` equals `lower`, an ASCII lowercase word, ignoring ASCII case.
+priv fn is_word(s: str, lower: str) -> bool {
+    if s.len() != lower.len() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let folded = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if folded != lower.byte(i) { return false }
+    }
+    true
+}
+
+/// Rust's `parse::<usize>().unwrap_or(0)`: decimal digits after an optional `+`.
+priv fn parse_index(s: str) -> u64 {
+    let start: u64 = if s.starts_with("+") { 1 } else { 0 }
+    if start == s.len() { return 0 }
+    let value = 0u64
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0 }
+        let digit = (b - '0').to_u64()
+        if value > (u64.MAX - digit) / 10 { return 0 }
+        value = value * 10 + digit
+    }
+    value
+}

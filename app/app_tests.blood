@@ -1,0 +1,505 @@
+/// The app's behaviour with an in-memory disk and scripted dialogs.
+namespace draft
+
+priv const HOME: str = "/home"
+
+priv fn type_in(mut app: App, text: str) needs { Files, Desk } {
+    app.type_text(text)
+    app.refresh()
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } { assert draft.store.save_document(path, text).is_ok() }
+
+priv fn disk(path: str) -> str needs { std.sys.Fs } {
+    match draft.store.load_document(path) { .Ok(t) => t, .Err(e) => "error: $e" }
+}
+
+priv fn press(key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) -> Msg {
+    .Editor { event: event(.Key { key, repeat: false }, 0.0, 0.0, mods) }
+}
+
+priv fn event(move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 866.0, 500.0), mods, time_ns: 0u64 }
+}
+
+priv fn down(x: f32, y: f32, clicks: u32 = 1u32) -> Msg {
+    .Editor { event: event(.Down { button: ui.Button.Left, clicks }, x, y) }
+}
+
+bundle Desktop = {
+    std.sys.MemFs, std.sys.Env.Test, Surface.Test, draft.native.Native.Test, ui.desktop.Host.Memory
+}
+
+priv fn text(app: App) -> str { app.tabs[app.active].doc.text().clone() }
+
+test "a first launch has one empty note and typing makes it unsaved" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        assert app.tabs.len() == 1u64 && !app.is_dirty() && app.title() == "Untitled"
+        type_in(mut app, "hi")
+        app.handle(press(.Enter))
+        app.handle(press(.Space))
+        app.handle(press(.Tab))
+        assert text(app) == "hi\n \t"
+        assert app.title() == "Untitled*" && app.session_at is .Some(_) && app.autosave_at is .None
+    }
+}
+
+test "unsaved text comes back after a restart" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "from disk")
+        let app = App.open()
+        type_in(mut app, "draft one")
+        app.open_path("/a.txt")
+        app.handle(.Menu { command: .NewTab })
+        type_in(mut app, "draft two")
+        app.handle(.SwitchTab { index: 1 })
+        app.finish()
+        let again = App.open()
+        assert again.tabs.len() == 3u64 && again.active == 1u64
+        assert text(again) == "from disk" && !again.is_dirty()
+        assert again.tabs[0].doc.text() == "draft one" && again.tabs[2].doc.text() == "draft two"
+        assert again.tabs[0].doc.is_dirty()
+    }
+}
+
+test "a missing file in the session is reported and the next tab becomes active" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "a")
+        put("/b.txt", "b")
+        put("/c.txt", "c")
+        let app = App.open()
+        for p in ["/a.txt", "/b.txt", "/c.txt"] { app.open_path(p) }
+        app.handle(.SwitchTab { index: 1 })
+        std.sys.Fs.remove("/b.txt")?
+        let again = App.open()
+        assert again.tabs.len() == 2u64 && text(again) == "c"
+        assert again.status.starts_with("Failed to reopen b.txt: ")
+    }
+}
+
+test "opening a file fills an untouched note and otherwise adds a tab" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "one\r\ntwo")
+        let app = App.open()
+        app.open_path("/a.txt")
+        assert app.tabs.len() == 1u64 && text(app) == "one\r\ntwo" && app.status == "Opened a.txt"
+        app.open_path("/a.txt")
+        assert app.tabs.len() == 2u64
+        app.open_path("/none.txt")
+        assert app.tabs.len() == 2u64 && app.status.starts_with("Failed to open none.txt: ")
+    }
+}
+
+test "Save As adds .txt, asks before replacing that file, and can be cancelled" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/note.txt", "keep me")
+        let app = App.open()
+        type_in(mut app, "new")
+        app.handle(.Menu { command: .SaveFile })
+        assert app.status == "Save cancelled" && app.is_dirty()
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/note"))
+        app.handle(.Menu { command: .SaveFile })
+        assert app.status == "Save cancelled" && disk("/note.txt") == "keep me"
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/note"))
+        draft.native.NativeCtrl.push_confirm(true)
+        app.handle(.Menu { command: .SaveFile })
+        assert disk("/note.txt") == "new" && app.title() == "note.txt" && app.status == "Saved note.txt"
+        type_in(mut app, "er")
+        app.handle(.Menu { command: .SaveFile })
+        assert disk("/note.txt") == "newer"
+    }
+}
+
+test "closing an unsaved tab offers to save, discard or keep it" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        type_in(mut app, "x")
+        app.handle(.CloseTab { index: 0 })
+        assert app.tabs.len() == 1u64 && app.status == "Close tab cancelled"
+        draft.native.NativeCtrl.push_close_choice(.Save)
+        app.handle(.CloseTab { index: 0 })
+        assert app.tabs.len() == 1u64 && app.status == "Tab left open"
+        draft.native.NativeCtrl.push_close_choice(.Save)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/x.md"))
+        app.handle(.CloseTab { index: 0 })
+        assert app.tabs.is_empty() && disk("/x.md") == "x"
+        // With no tabs, editing commands and saving do nothing.
+        for c in [draft.native.Command.Undo, .Paste, .SelectAll, .SaveFile, .CloseTab, .NextTab] { app.run(c) }
+        app.refresh()
+        assert app.tabs.is_empty()
+        app.handle(.Menu { command: .NewTab })
+        type_in(mut app, "y")
+        draft.native.NativeCtrl.push_close_choice(.Discard)
+        app.run(.CloseTab)
+        assert app.tabs.is_empty() && app.status == "Closed tab"
+    }
+}
+
+test "closing a tab keeps the right one active" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        for t in ["a", "b", "c"] {
+            put("/$t.txt", t)
+            app.open_path("/$t.txt")
+        }
+        app.handle(.SwitchTab { index: 1 })
+        app.handle(.CloseTab { index: 2 })
+        assert text(app) == "b"
+        app.handle(.CloseTab { index: 0 })
+        assert text(app) == "b" && app.active == 0u64
+        app.open_path("/c.txt")
+        app.run(.CloseTab)
+        assert text(app) == "b"
+        app.open_path("/a.txt")
+        app.run(.NextTab)
+        assert text(app) == "b"
+        app.run(.PreviousTab)
+        assert text(app) == "a"
+        app.run(.SwitchTab { index: 8 })
+        assert text(app) == "a"
+    }
+}
+
+test "autosave writes edited files once due, even after switching tabs" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "a")
+        let app = App.open()
+        app.open_path("/a.txt")
+        app.now_ns = 1_000u64
+        type_in(mut app, "1")
+        assert app.autosave_at is .None
+        app.run(.ToggleAutosave)
+        assert app.autosave_at == .Some(2_000_001_000u64)
+        app.run(.NewTab)
+        type_in(mut app, "untitled")
+        app.handle(.Autosave)
+        assert disk("/a.txt") == "1a" && !app.tabs[0].doc.is_dirty() && app.is_dirty()
+        assert app.status == "Autosaved a.txt"
+        app.handle(.SwitchTab { index: 0 })
+        type_in(mut app, "2")
+        app.run(.ToggleAutosave)
+        app.handle(.Autosave)
+        assert disk("/a.txt") == "1a"
+    }
+}
+
+test "clicks, drags and shift select, and the clipboard commands use the selection" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        type_in(mut app, "hello world\nsecond line")
+        app.handle(down(9.0 * 7.0, 5.0, 2u32))
+        assert app.tabs[0].doc.selected_text() == "world"
+        app.handle(.Editor { event: event(.Up { button: ui.Button.Left }, 0.0, 0.0) })
+        app.run(.Cut)
+        assert text(app) == "hello \nsecond line" && SurfaceCtrl.clipboard() == "world"
+        app.refresh()
+        app.handle(down(0.0, 30.0))
+        app.handle(.Editor { event: event(.Move, 9.0 * 6.0, 30.0) })
+        assert app.tabs[0].doc.selected_text() == "second"
+        app.handle(.Editor { event: event(.Up { button: ui.Button.Left }, 0.0, 0.0) })
+        app.handle(.Context { command: .Paste })
+        assert text(app) == "hello \nworld line"
+        app.run(.Undo)
+        app.run(.Undo)
+        assert text(app) == "hello world\nsecond line"
+        app.handle(press(.Char { ch: 121u32 }, ui.Mods { cmd: true }))
+        assert text(app) == "hello \nsecond line"
+    }
+}
+
+test "the caret stays in view, the wheel scrolls freely, and a drag past the edge scrolls on" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        type_in(mut app, "line\n".repeat(200u64))
+        assert app.tabs[0].scroll_y == app.frame.max && app.frame.caret is .Some(_)
+        app.handle(.Editor { event: event(.Wheel { dx: 0.0, dy: -100000.0, precise: true }, 0.0, 0.0) })
+        app.refresh()
+        assert app.tabs[0].scroll_y == 0.0 && app.frame.caret is .None
+        app.handle(down(0.0, 0.0))
+        app.refresh()
+        app.handle(.Editor { event: event(.Move, 0.0, 9000.0) })
+        app.refresh()
+        assert app.autoscrolling && app.tabs[0].scroll_y == LINE_H
+        app.handle(.Autoscroll)
+        app.refresh()
+        assert app.tabs[0].scroll_y == 2.0 * LINE_H
+        app.handle(.Editor { event: event(.Up { button: ui.Button.Left }, 0.0, 9000.0) })
+        assert !app.autoscrolling
+        app.handle(press(.Down, ui.Mods { cmd: true }))
+        app.refresh()
+        assert app.tabs[0].scroll_y == app.frame.max
+        let bar = app.frame.bar ?? draft.layout.Scrollbar { track: app.frame.view, thumb: app.frame.view }
+        app.handle(down(bar.thumb.x + 1.0, bar.thumb.y + 1.0))
+        app.handle(.Editor { event: event(.Move, 0.0, -500.0) })
+        assert app.tabs[0].scroll_y == 0.0
+    }
+}
+
+test "composed text is shown, replaced and committed" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.handle(.Editor { event: event(.Composing { text: "に", caret: 3 }, 0.0, 0.0) })
+        app.handle(.Editor { event: event(.Composing { text: "にほ", caret: 6 }, 0.0, 0.0) })
+        app.refresh()
+        assert text(app) == "にほ" && app.frame.composing.len() == 1u64
+        app.handle(.Editor { event: event(.Text { text: "日本" }, 0.0, 0.0) })
+        app.refresh()
+        assert text(app) == "日本" && app.frame.composing.is_empty()
+    }
+}
+
+test "settings are remembered" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.handle(.ToggleMenu)
+        app.handle(.Menu { command: .ToggleLineNumbers })
+        app.handle(.Menu { command: .ToggleFooterLineNumber })
+        assert app.menu_open
+        app.handle(.Menu { command: .ToggleTheme })
+        assert !app.menu_open
+        let again = App.open()
+        assert again.dark && again.prefs == app.prefs && app.prefs.show_line_numbers && !app.prefs.show_footer_line_number
+    }
+}
+
+test "closing the window keeps the notes until it is opened again" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        type_in(mut app, "kept")
+        app.handle(.CloseWindow)
+        assert !app.window_open
+        app.run(.NewTab)
+        app.run(.Undo)
+        assert !app.window_open && app.tabs.len() == 1u64
+        app.run(.Reopen)
+        assert app.window_open && app.focus_editor && text(app) == "kept"
+        app.run(.CloseWindow)
+        app.run(.Quit)
+        assert app.quit
+    }
+}
+
+test "a newer release shows a banner until it is dismissed" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.run(.CheckForUpdates)
+        assert app.status == "Updates are not enabled for this build"
+        let json = "[{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://github.com/x/y/releases/9\",\"draft\":false,\"prerelease\":false}]"
+        app.checked(.Response { status: 200u16, body: utf8(json) })
+        assert app.update is .Some(_) && app.status == "Draft 9.0.0 is available"
+        app.handle(.DownloadUpdate)
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls().len() == 1u64
+        app.handle(.DismissUpdate)
+        assert app.update is .None
+        let again = App.open()
+        again.checked(.Response { status: 200u16, body: utf8(json) })
+        assert again.update is .None
+        again.checked(.Failed { message: "offline" })
+        assert !again.status.contains("offline")
+    }
+}
+
+priv fn utf8(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    b.to_vec()
+}
+
+priv fn compose(mut app: App, text: str) needs { Files, Desk } {
+    app.handle(.Editor { event: event(.Composing { text: text.clone(), caret: text.len() }, 0.0, 0.0) })
+}
+
+test "saving keeps a running composition going" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "")
+        let app = App.open()
+        app.open_path("/a.txt")
+        compose(mut app, "ni")
+        app.handle(.Menu { command: .SaveFile })
+        assert disk("/a.txt") == "ni" && !app.is_dirty()
+        assert app.tabs[0].doc.marked() is .Some(_) && SurfaceCtrl.compositions_ended() == 0u64
+        // The input method still shows the whole text and goes on from there.
+        compose(mut app, "nih")
+        assert text(app) == "nih"
+    }
+}
+
+test "leaving or changing the text accepts a composition and drops the input method's copy" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.refresh()
+        compose(mut app, "ni")
+        app.handle(.Menu { command: .NewTab })
+        assert app.tabs[0].doc.text() == "ni" && app.tabs[0].doc.marked() is .None
+        assert SurfaceCtrl.compositions_ended() == 1u64
+        // Nothing was composing, so the input method is left alone.
+        app.handle(.SwitchTab { index: 0 })
+        assert SurfaceCtrl.compositions_ended() == 1u64
+        compose(mut app, "hao")
+        app.handle(.Context { command: .Undo })
+        assert app.tabs[0].doc.marked() is .None && SurfaceCtrl.compositions_ended() == 2u64
+        compose(mut app, "x")
+        SurfaceCtrl.set_clipboard("clip")
+        app.handle(.Context { command: .Paste })
+        assert app.tabs[0].doc.marked() is .None && SurfaceCtrl.compositions_ended() == 3u64
+        compose(mut app, "y")
+        app.handle(down(1.0, 5.0))
+        assert app.tabs[0].doc.marked() is .None && SurfaceCtrl.compositions_ended() == 4u64
+        compose(mut app, "z")
+        put("/a.txt", "file")
+        app.open_path("/a.txt")
+        assert SurfaceCtrl.compositions_ended() == 5u64
+    }
+}
+
+test "autosave waits while a note is still being composed" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "a")
+        let app = App.open()
+        app.open_path("/a.txt")
+        app.now_ns = 1_000u64
+        app.run(.ToggleAutosave)
+        compose(mut app, "ni")
+        assert app.autosave_at is .Some(_)
+        app.now_ns = 3_000_000_000u64
+        app.handle(.Autosave)
+        assert disk("/a.txt") == "a" && app.autosave_at == .Some(5_000_000_000u64)
+        app.handle(.Editor { event: event(.Text { text: "你" }, 0.0, 0.0) })
+        app.handle(.Autosave)
+        assert disk("/a.txt") == "你a" && app.autosave_at is .None
+    }
+}
+
+test "the input method keeps a caret at the view's edge when the caret is scrolled away" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.refresh()
+        type_in(mut app, "line\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\n")
+        let v = app.frame.view
+        assert app.frame.caret is .Some(_)
+        // The caret is at the end; scroll to the top, then put it back at the top and scroll down.
+        app.handle(.Editor { event: event(.Wheel { dx: 0.0, dy: -100000.0, precise: true }, 0.0, 0.0) })
+        app.refresh()
+        assert app.frame.caret is .None
+        let at = SurfaceCtrl.caret() ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+        assert at.y >= v.y && at.y + at.h <= v.y + v.h + 0.5 && at.h > 0.0
+        assert at.y + at.h > v.y + v.h - 1.0
+        app.handle(.Editor { event: event(.Key { key: .Up, repeat: false }, 0.0, 0.0, ui.Mods { cmd: true }) })
+        app.refresh()
+        app.handle(.Editor { event: event(.Wheel { dx: 0.0, dy: 100000.0, precise: true }, 0.0, 0.0) })
+        app.refresh()
+        assert app.frame.caret is .None
+        let top = SurfaceCtrl.caret() ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+        assert top.y == v.y
+    }
+}
+
+test "each tab keeps its own layout, which a replaced or reset tab loses" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "one\ntwo\nthree")
+        let app = App.open()
+        type_in(mut app, "1\n2\n3\n4\n5")
+        assert app.tabs[0].layout.row_count() == 5u64
+        app.handle(.Menu { command: .NewTab })
+        type_in(mut app, "x")
+        assert app.tabs[0].layout.row_count() == 5u64 && app.tabs[1].layout.row_count() == 1u64
+        app.handle(.SwitchTab { index: 0 })
+        assert app.tabs[0].layout.row_count() == 5u64
+        app.handle(.CloseTab { index: 1 })
+        app.reset_layouts()
+        assert app.tabs[0].layout.row_count() == 1u64
+        app.refresh()
+        assert app.tabs[0].layout.row_count() == 5u64
+    }
+}
+
+test "a file opened into a blank note is laid out afresh" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        put("/a.txt", "one\ntwo\nthree")
+        let app = App.open()
+        app.refresh()
+        assert app.tabs[0].layout.row_count() == 1u64
+        app.open_path("/a.txt")
+        app.refresh()
+        assert app.tabs.len() == 1u64 && app.tabs[0].layout.row_count() == 3u64
+    }
+}
+
+test "the tab strip never scrolls past its last tab and follows the active tab on resizes" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.win_w = 600.0
+        for _ in 0..11 { app.handle(.Menu { command: .NewTab }) }
+        let (_, fit) = app.tab_strip()
+        assert app.tabs.len() == 12u64 && fit < 12u64
+        assert app.first_tab == 12u64 - fit
+        // Closing tabs from the end leaves the strip full, not scrolled past.
+        app.handle(.SwitchTab { index: 1 })
+        app.handle(.CloseTab { index: 11 })
+        app.handle(.CloseTab { index: 10 })
+        app.refresh()
+        let (_, fit2) = app.tab_strip()
+        assert app.first_tab + fit2 <= std.num.max(app.tabs.len(), fit2)
+        // Wheel scrolling may leave the active tab out of view, and it stays so.
+        app.handle(.ScrollTabs { by: -100 })
+        app.handle(.ScrollTabs { by: 100 })
+        app.refresh()
+        assert app.first_tab + fit2 == app.tabs.len() && app.active < app.first_tab
+        // A smaller window brings it back.
+        app.win_w = 360.0
+        app.refresh()
+        let (_, fit3) = app.tab_strip()
+        assert app.active >= app.first_tab && app.active < app.first_tab + fit3
+        // So does a new tab, after more wheel scrolling.
+        app.handle(.ScrollTabs { by: -100 })
+        app.refresh()
+        assert app.first_tab == 0u64
+        app.handle(.Menu { command: .NewTab })
+        let (_, fit4) = app.tab_strip()
+        assert app.active >= app.first_tab && app.active < app.first_tab + fit4
+    }
+}
+
+test "a quit is allowed only while nothing is waiting to be saved or handled" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        app.sync_quit_ready()
+        app.sync_quit_ready()
+        type_in(mut app, "a")
+        app.sync_quit_ready()
+        app.sync_quit_ready()
+        app.handle(.SaveSession)
+        app.sync_quit_ready()
+        app.queue.push(.Autoscroll)
+        app.sync_quit_ready()
+        app.queue.clear()
+        app.sync_quit_ready()
+        let want: Vec<draft.native.Call> = [
+            .SetQuitReady { ready: true }, .SetQuitReady { ready: false }, .SetQuitReady { ready: true },
+            .SetQuitReady { ready: false }, .SetQuitReady { ready: true },
+        ]
+        assert draft.native.NativeCtrl.calls() == want
+    }
+}
