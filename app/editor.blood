@@ -88,6 +88,25 @@ fn App.type_text(mut app: App, text: str) {
     if app.tabs[app.active].doc.insert(text) { app.edited() }
 }
 
+/// The edit command a Cmd shortcut key stands for, if the editor answers it.
+/// `ui` lowers the key under Cmd and leaves Shift applied, so Cmd+Shift+Z is `z` with Shift.
+pub fn shortcut_command(ch: u32, mods: ui.Mods) -> Option<draft.native.Command> {
+    if !mods.cmd || mods.ctrl || mods.opt { return .None }
+    if mods.shift {
+        if ch == 122u32 || ch == 90u32 { .Some(.Redo) } else { .None }
+    } else {
+        match ch {
+            122u32 | 90u32 => .Some(.Undo)
+            121u32 | 89u32 => .Some(.Redo)
+            120u32 | 88u32 => .Some(.Cut)
+            99u32 | 67u32 => .Some(.Copy)
+            118u32 | 86u32 => .Some(.Paste)
+            97u32 | 65u32 => .Some(.SelectAll)
+            _ => .None
+        }
+    }
+}
+
 /// Whether the editor answers this key itself; the rest are left to the window.
 pub fn wants_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl || mods.opt { return false }
@@ -95,8 +114,8 @@ pub fn wants_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Left | .Right | .Up | .Down | .Home | .End | .PageUp | .PageDown => true
         .Enter | .Tab | .Space | .Backspace | .Delete => !mods.cmd
         .Escape => true
-        // Cmd+Y redoes too; the menu bar has the other shortcuts.
-        .Char { ch } => mods.cmd && !mods.shift && (ch == 121u32 || ch == 89u32)
+        // Blood routes Edit menu actions to the focused view as Cmd key events.
+        .Char { ch } => shortcut_command(ch, mods) is .Some(_)
         _ => false
     }
 }
@@ -121,7 +140,13 @@ priv fn App.key(mut app: App, key: ui.KeyIn, mods: ui.Mods) needs { Surface } {
         .Space => app.tabs[i].doc.insert(" ")
         .Backspace => app.tabs[i].doc.backspace()
         .Delete => app.tabs[i].doc.delete_forward()
-        .Char { .. } => { app.edit(.Redo); return }
+        .Char { ch } => {
+            if shortcut_command(ch, mods) is .Some(command) {
+                app.edit(command)
+                return
+            }
+            false
+        }
         .Escape => {
             app.reveal = false
             app.context_at = .None

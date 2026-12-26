@@ -113,6 +113,34 @@ test "typing, clicking controls and the menus work through the window" {
     }
 }
 
+test "Edit shortcuts reach the editor through the window" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, draft.native.Native.Test, ui.desktop.Host.Memory
+        ui.WindowHost, Surface.Live
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0u64)
+        r.font(MENLO, "Menlo")
+        let app = App.open()
+        run(mut app, mut r, 3u64)
+        play(mut app, mut r, [.Text { ch: 104u32 }, .Text { ch: 105u32 }])
+        assert app.tabs[0].doc.text() == "hi"
+
+        // Cmd+Z, Cmd+Shift+Z and Cmd+A are answered by the editor, not swallowed by the shell.
+        play(mut app, mut r, [.Key { code: 122u32, mods: 1u32 }])
+        assert app.tabs[0].doc.text() == "h"
+        play(mut app, mut r, [.Key { code: 122u32, mods: 3u32 }])
+        assert app.tabs[0].doc.text() == "hi"
+        play(mut app, mut r, [.Key { code: 97u32, mods: 1u32 }])
+        assert app.tabs[0].doc.selected_text() == "hi"
+        play(mut app, mut r, [.Text { ch: 120u32 }])
+        assert app.tabs[0].doc.text() == "x"
+    }
+}
+
 test "the first tab opened after closing every tab takes the keyboard focus" {
     provide {
         std.sys.MemFs, std.sys.Env.Test, draft.native.Native.Test, ui.desktop.Host.Memory

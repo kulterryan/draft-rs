@@ -59,14 +59,14 @@ A minimal macOS text editor written in [Blood](https://github.com/anomalyco/bloo
 Draft's supported and automated build target is macOS only. It needs macOS 15.0 or later.
 
 - Xcode Command Line Tools: `xcode-select --install`
-- The Blood toolchain, version 0.0.22 (the version pinned in `workspace.blood`)
+- The Blood toolchain, version 0.0.23 (the version pinned in `workspace.blood`)
 
-Install Blood from a downloaded copy of the installer at its v0.0.22 tag, with its checksum verified:
+Install Blood from a downloaded copy of the installer at its v0.0.23 tag, with its checksum verified:
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
-echo "1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd  install.sh" | shasum -a 256 -c -
-sh install.sh --version 0.0.22
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  install.sh" | shasum -a 256 -c -
+sh install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
@@ -102,7 +102,7 @@ blood lint
 blood test
 ```
 
-`blood test` includes a test that opens an offscreen window. It runs on a developer Mac; it has not been confirmed on GitHub's macOS runners.
+`blood test` includes a test that opens an offscreen window. It runs on a developer Mac and in CI on GitHub's macOS runners.
 
 ## macOS App Bundle
 

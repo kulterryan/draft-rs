@@ -18,14 +18,14 @@ jobs:
 
       - name: Install Blood
         env:
-          BLOOD_VERSION: "0.0.22"
+          BLOOD_VERSION: "0.0.23"
         run: |
           # Must match the toolchain pinned in workspace.blood.
           grep -q "toolchain: \"$BLOOD_VERSION\"" workspace.blood
           curl -fsSL --proto '=https' -o "$RUNNER_TEMP/blood-install.sh" \
-            https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
-          # The installer from Blood's v0.0.22 tag, as reviewed; it then checks the toolchain archive against SHA256SUMS.txt.
-          echo "1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd  $RUNNER_TEMP/blood-install.sh" | shasum -a 256 -c -
+            https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+          # The installer from Blood's v0.0.23 tag, as reviewed; it then checks the toolchain archive against SHA256SUMS.txt.
+          echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  $RUNNER_TEMP/blood-install.sh" | shasum -a 256 -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 

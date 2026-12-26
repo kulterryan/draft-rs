@@ -217,6 +217,35 @@ test "clicks, drags and shift select, and the clipboard commands use the selecti
     }
 }
 
+test "edit shortcuts drive undo, redo and the clipboard" {
+    provide { Desktop } {
+        std.sys.Env.Test.set("HOME", HOME)
+        let app = App.open()
+        type_in(mut app, "hello world")
+        let cmd = ui.Mods { cmd: true }
+        app.handle(press(.Char { ch: 97u32 }, cmd))
+        assert app.tabs[0].doc.selected_text() == "hello world"
+        app.handle(press(.Char { ch: 99u32 }, cmd))
+        assert SurfaceCtrl.clipboard() == "hello world"
+        app.handle(press(.Char { ch: 120u32 }, cmd))
+        assert text(app) == "" && app.is_dirty()
+        app.handle(press(.Char { ch: 122u32 }, cmd))
+        assert text(app) == "hello world"
+        app.handle(press(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }))
+        assert text(app) == ""
+        app.handle(press(.Char { ch: 122u32 }, cmd))
+        app.handle(press(.Char { ch: 121u32 }, cmd))
+        assert text(app) == ""
+        app.handle(press(.Char { ch: 118u32 }, cmd))
+        assert text(app) == "hello world"
+        assert wants_key(.Char { ch: 122u32 }, cmd)
+        assert wants_key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true })
+        assert wants_key(.Char { ch: 118u32 }, cmd)
+        assert !wants_key(.Char { ch: 116u32 }, ui.Mods { cmd: true, shift: true })
+        assert !wants_key(.Char { ch: 122u32 }, ui.Mods { ctrl: true })
+    }
+}
+
 test "the caret stays in view, the wheel scrolls freely, and a drag past the edge scrolls on" {
     provide { Desktop } {
         std.sys.Env.Test.set("HOME", HOME)

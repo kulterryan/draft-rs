@@ -1,6 +1,6 @@
 # Dependencies
 
-Draft is written in Blood 0.0.22, the toolchain version pinned in `workspace.blood`. Blood is pre-alpha.
+Draft is written in Blood 0.0.23, the toolchain version pinned in `workspace.blood`. Blood is pre-alpha.
 
 ## Blood packages
 
@@ -9,7 +9,7 @@ Draft's packages (`app`, `packages/core`, `packages/layout`, `packages/store`, `
 - `ui`, `ui.app` and `ui.desktop`: window, UI and desktop services, used by `app`
 - `semver`: version parsing for update checks, used by `draft.store`
 
-`package.lock` pins them to the Blood repository (`https://github.com/anomalyco/blood.git`) at tag `v0.0.22`, with a commit and content hash for each. Commit `package.lock` with any dependency change.
+`package.lock` pins them to the Blood repository (`https://github.com/anomalyco/blood.git`) at tag `v0.0.23`, with a commit and content hash for each. Commit `package.lock` with any dependency change.
 
 `ui`, `ui.app` and `ui.desktop` may call native code, so `app/package.blood` allows it for them explicitly. Keep such permissions narrow and review them when updating.
 

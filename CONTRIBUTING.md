@@ -5,7 +5,7 @@ Thanks for helping improve Draft. Keep changes focused and easy to review.
 ## Prerequisites
 
 - macOS 15.0 or later with Xcode Command Line Tools installed: `xcode-select --install`
-- Blood 0.0.22, the version pinned in `workspace.blood`. See the README for how to install it, then run `export PATH="$HOME/.blood/bin:$PATH"`.
+- Blood 0.0.23, the version pinned in `workspace.blood`. See the README for how to install it, then run `export PATH="$HOME/.blood/bin:$PATH"`.
 
 Blood is pre-alpha, so its tooling may change.
 
@@ -28,7 +28,7 @@ blood lint
 blood test
 ```
 
-`blood test` includes a test that opens an offscreen window. CI runs the same checks, but this test has not been confirmed on GitHub's macOS runners.
+`blood test` includes a test that opens an offscreen window. CI runs the same checks on GitHub's macOS runners.
 
 For bundle-related changes, also run:
 
