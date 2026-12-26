@@ -1,0 +1,450 @@
+namespace draft.core
+
+/// What a drag extends by, from the click that began it. The range is the part that stays selected.
+@derive(Copy, Eq)
+priv enum Drag {
+    Idle,
+    Character,
+    Word { anchor: Range },
+    Paragraph { anchor: Range },
+}
+
+@derive(Copy, Eq)
+priv struct Selection {
+    range: Range,
+    reversed: bool,
+}
+
+/// One undoable replacement at `at`. `selected` and `state` belong to the side of the edit
+/// that is not showing: before it on the undo stack, after it on the redo stack.
+priv struct Edit {
+    at: u64,
+    removed: str,
+    inserted: str,
+    selected: Selection,
+    state: u64,
+}
+
+/// A running IME composition: `range` holds the composed text, and the rest is the document as
+/// it was before that text replaced `original`.
+priv struct Composition {
+    range: Range,
+    original: str,
+    selected: Selection,
+    state: u64,
+}
+
+/// One open document: text, selection, IME composition, unsaved flag and undo history.
+/// Offsets are clamped to the text and never split a character.
+pub struct Document {
+    priv buf: Buffer,
+    priv file: Option<str>,
+    priv selected: Selection,
+    priv drag: Drag,
+    priv undos: Vec<Edit>,
+    priv redos: Vec<Edit>,
+    priv composition: Option<Composition>,
+    /// Names the current content. Undo and redo bring back the id along with the text.
+    priv state: u64,
+    priv last_state: u64,
+    /// The state on disk, or `.None` when no state in the history is.
+    priv saved: Option<u64>,
+    priv revision: u64,
+}
+
+/// An empty, clean document with no path.
+pub fn Document.new() -> Document { Document.from_text("", .None, false) }
+
+/// A document showing `text` with the cursor at the start. When `dirty`, it stays so until saved.
+pub fn Document.from_text(move text: str, move path: Option<str>, dirty: bool) -> Document {
+    Document {
+        buf: Buffer.from_text(move text),
+        file: move path,
+        selected: Selection { range: Range.at(0), reversed: false },
+        drag: .Idle,
+        undos: [],
+        redos: [],
+        composition: .None,
+        state: 0,
+        last_state: 0,
+        saved: if dirty { .None } else { .Some(0) },
+        revision: 0,
+    }
+}
+
+pub fn Document.text(d: Document) -> view str { d.buf.text() }
+
+pub fn Document.buffer(d: Document) -> view Buffer { d.buf }
+
+/// Changes whenever the text does, undo and redo included.
+pub fn Document.rev(d: Document) -> u64 { d.revision }
+
+pub fn Document.path(d: Document) -> view Option<str> { d.file }
+
+pub fn Document.set_path(mut d: Document, move path: Option<str>) { d.file = move path }
+
+/// Whether the text differs from the last saved state.
+pub fn Document.is_dirty(d: Document) -> bool { d.saved != Option.Some(d.state) }
+
+/// Records the current text as the one on disk.
+pub fn Document.mark_saved(mut d: Document) { d.saved = .Some(d.state) }
+
+pub fn Document.selection(d: Document) -> Range { d.selected.range }
+
+/// Whether the cursor sits at the start of the selection.
+pub fn Document.is_reversed(d: Document) -> bool { d.selected.reversed }
+
+/// The end of the selection that moves.
+pub fn Document.cursor(d: Document) -> u64 {
+    if d.selected.reversed { d.selected.range.start } else { d.selected.range.end }
+}
+
+/// The end of the selection that stays put.
+pub fn Document.anchor(d: Document) -> u64 {
+    if d.selected.reversed { d.selected.range.end } else { d.selected.range.start }
+}
+
+/// The text an input method is still composing.
+pub fn Document.marked(d: Document) -> Option<Range> {
+    if d.composition is .Some(c) { .Some(c.range) } else { .None }
+}
+
+/// The cursor's line, counted from 1.
+pub fn Document.current_line(d: Document) -> u64 { d.buf.byte_to_line(d.cursor()) + 1 }
+
+pub fn Document.selected_text(d: Document) -> str {
+    d.buf.slice(d.selected.range.start, d.selected.range.end).to_owned()
+}
+
+pub fn Document.can_undo(d: Document) -> bool {
+    d.undos.len() > 0 || composition_changed(d)
+}
+
+pub fn Document.can_redo(d: Document) -> bool {
+    d.redos.len() > 0 && !composition_changed(d)
+}
+
+// Movement and selection. Each returns whether the display state changed.
+
+/// Puts the cursor at `off` with nothing selected.
+pub fn Document.move_to(mut d: Document, off: u64) -> bool {
+    let at = d.buf.clamp_to_boundary(off)
+    show(mut d, Range.at(at), false)
+}
+
+/// Moves the cursor to `off`, keeping the anchor.
+pub fn Document.select_to(mut d: Document, off: u64) -> bool {
+    let at = d.buf.clamp_to_boundary(off)
+    let anchor = d.anchor()
+    if at == anchor {
+        let reversed = d.selected.reversed
+        show(mut d, Range.at(at), reversed)
+    } else if at < anchor {
+        show(mut d, Range { start: at, end: anchor }, true)
+    } else {
+        show(mut d, Range { start: anchor, end: at }, false)
+    }
+}
+
+/// Selects `range`; `reversed` puts the cursor at its start and is ignored when it is empty.
+pub fn Document.set_selection(mut d: Document, range: Range, reversed: bool) -> bool {
+    let start = d.buf.clamp_to_boundary(range.start)
+    let end = std.num.max(d.buf.clamp_to_boundary(range.end), start)
+    show(mut d, Range { start, end }, reversed && start < end)
+}
+
+/// Extends the selection from its anchor to cover `range`. A range around the anchor replaces it.
+pub fn Document.select_to_range(mut d: Document, range: Range) -> bool {
+    let anchor = d.anchor()
+    if range.end <= anchor {
+        d.set_selection(Range { start: range.start, end: anchor }, true)
+    } else if range.start >= anchor {
+        d.set_selection(Range { start: anchor, end: range.end }, false)
+    } else {
+        let reversed = d.selected.reversed
+        d.set_selection(range, reversed)
+    }
+}
+
+pub fn Document.select_all(mut d: Document) -> bool {
+    let end = d.buf.len()
+    show(mut d, Range { start: 0, end }, false)
+}
+
+/// One grapheme left, or to the start of the selection when `selecting` is false.
+pub fn Document.left(mut d: Document, selecting: bool) -> bool {
+    let at = if selecting || d.selected.range.is_empty() {
+        d.buf.prev_boundary(d.cursor())
+    } else {
+        d.selected.range.start
+    }
+    go(mut d, at, selecting)
+}
+
+/// One grapheme right, or to the end of the selection when `selecting` is false.
+pub fn Document.right(mut d: Document, selecting: bool) -> bool {
+    let at = if selecting || d.selected.range.is_empty() {
+        let c = d.cursor()
+        if d.buf.cluster_floor(c) == c { d.buf.next_boundary(c) } else { d.buf.cluster_ceil(c) }
+    } else {
+        d.selected.range.end
+    }
+    go(mut d, at, selecting)
+}
+
+/// To the start of the cursor's line.
+pub fn Document.home(mut d: Document, selecting: bool) -> bool {
+    let at = d.buf.line_start(d.buf.byte_to_line(d.cursor()))
+    go(mut d, at, selecting)
+}
+
+/// To the end of the cursor's line, before its `\n` (before the `\r` of a `\r\n`).
+pub fn Document.end(mut d: Document, selecting: bool) -> bool {
+    let at = d.buf.line_end(d.buf.byte_to_line(d.cursor()))
+    go(mut d, at, selecting)
+}
+
+pub fn Document.doc_start(mut d: Document, selecting: bool) -> bool { go(mut d, 0, selecting) }
+
+pub fn Document.doc_end(mut d: Document, selecting: bool) -> bool {
+    let at = d.buf.len()
+    go(mut d, at, selecting)
+}
+
+/// Moves by `delta_lines` logical lines, stopping at the first and last. The byte column is
+/// limited to the target line.
+pub fn Document.vertical(mut d: Document, delta_lines: i64, selecting: bool) -> bool {
+    let cursor = d.cursor()
+    let line = d.buf.byte_to_line(cursor)
+    let target = if delta_lines < 0 {
+        // Adding 1 before negating keeps the smallest i64 in range.
+        let up = (-(delta_lines + 1)).to_u64() + 1
+        if up > line { 0 } else { line - up }
+    } else {
+        line + std.num.min(delta_lines.to_u64(), d.buf.line_count() - 1 - line)
+    }
+    let column = cursor - d.buf.line_start(line)
+    let goal = d.buf.line_range(target)
+    go(mut d, goal.start + std.num.min(column, goal.len()), selecting)
+}
+
+// Pointer.
+
+/// A press at `off`: one click places the cursor, two pick a word, three or more a paragraph.
+/// `shift` extends the selection instead. Accepts any running composition and starts a drag.
+pub fn Document.click(mut d: Document, off: u64, clicks: u32, shift: bool) -> bool {
+    let unmarked = d.unmark()
+    let changed = if clicks < 2 {
+        d.drag = .Character
+        go(mut d, off, shift)
+    } else {
+        let range = if clicks == 2 { d.buf.word_range_at(off) } else { d.buf.paragraph_range_at(off) }
+        let anchor = if shift { Range.at(d.anchor()) } else { range }
+        d.drag = if clicks == 2 { .Word { anchor } } else { .Paragraph { anchor } }
+        if shift { d.select_to_range(range) } else { d.set_selection(range, false) }
+    }
+    unmarked || changed
+}
+
+/// Extends the selection to `off` by the unit the click picked. Does nothing outside a drag.
+pub fn Document.drag_to(mut d: Document, off: u64) -> bool {
+    match d.drag {
+        .Idle => false,
+        .Character => d.select_to(off),
+        .Word { anchor } => {
+            let target = d.buf.word_range_at(off)
+            drag_over(mut d, anchor, target, off)
+        }
+        .Paragraph { anchor } => {
+            let target = d.buf.paragraph_range_at(off)
+            drag_over(mut d, anchor, target, off)
+        }
+    }
+}
+
+pub fn Document.end_drag(mut d: Document) { d.drag = .Idle }
+
+pub fn Document.is_dragging(d: Document) -> bool { d.drag != Drag.Idle }
+
+// Editing. Each returns whether the text changed.
+
+/// Replaces the composed text if there is any, else the selection, and puts the cursor after it.
+/// Replacing text with itself moves the cursor but is not an edit.
+pub fn Document.insert(mut d: Document, text: str) -> bool {
+    let range = d.marked() ?? d.selected.range
+    let changed = if d.composition.is_some() { recompose(mut d, text) } else { edit(mut d, range, text) }
+    d.selected = Selection { range: Range.at(range.start + text.len()), reversed: false }
+    finish_composition(mut d)
+    changed
+}
+
+/// Deletes the selection, or the grapheme before the cursor. A cursor inside a cluster takes
+/// the whole cluster.
+pub fn Document.backspace(mut d: Document) -> bool {
+    if d.selected.range.is_empty() {
+        let at = d.cursor()
+        let start = d.buf.cluster_floor(at)
+        let from = if start == at { d.buf.prev_boundary(at) } else { start }
+        let _ = d.set_selection(Range { start: from, end: d.buf.cluster_ceil(at) }, true)
+    }
+    d.insert("")
+}
+
+/// Deletes the selection, or the grapheme after the cursor. A cursor inside a cluster takes
+/// the whole cluster.
+pub fn Document.delete_forward(mut d: Document) -> bool {
+    if d.selected.range.is_empty() {
+        let at = d.cursor()
+        let start = d.buf.cluster_floor(at)
+        let to = if start == at { d.buf.next_boundary(at) } else { d.buf.cluster_ceil(at) }
+        let _ = d.set_selection(Range { start, end: to }, false)
+    }
+    d.insert("")
+}
+
+/// Deletes the selection and returns it; "" when nothing is selected.
+pub fn Document.cut(mut d: Document) -> str {
+    let _ = d.unmark()
+    let text = d.selected_text()
+    if !text.is_empty() { let _ = d.insert("") }
+    text
+}
+
+/// Shows `text` as the running composition, in place of the previous one or, when it starts, of
+/// the selection. The cursor goes `caret` bytes into `text`. Empty text cancels the composition
+/// and brings back the text and selection it replaced; `insert` accepts it.
+pub fn Document.compose(mut d: Document, text: str, caret: u64) -> bool {
+    if text.is_empty() { return cancel_composition(mut d) }
+    if d.composition.is_none() {
+        d.composition = .Some(Composition {
+            range: d.selected.range,
+            original: d.selected_text(),
+            selected: d.selected,
+            state: d.state,
+        })
+    }
+    let changed = recompose(mut d, text)
+    if d.composition is .Some(c) {
+        let at = c.range.start + text.floor_char_boundary(caret)
+        d.selected = Selection { range: Range.at(at), reversed: false }
+    }
+    changed
+}
+
+/// Accepts the running composition as it stands. Returns whether there was one.
+pub fn Document.unmark(mut d: Document) -> bool {
+    let composing = d.composition.is_some()
+    finish_composition(mut d)
+    composing
+}
+
+/// Reverts the last edit and brings back the selection from just before it.
+pub fn Document.undo(mut d: Document) -> bool {
+    finish_composition(mut d)
+    let .Some(last) = d.undos.try_pop() else { return false }
+    d.buf.replace(last.at, last.at + last.inserted.len(), last.removed)
+    swap_side(mut d, mut last)
+    d.redos.push(move last)
+    true
+}
+
+/// Applies the last undone edit again and brings back the selection from when it was undone.
+pub fn Document.redo(mut d: Document) -> bool {
+    finish_composition(mut d)
+    let .Some(next) = d.redos.try_pop() else { return false }
+    d.buf.replace(next.at, next.at + next.removed.len(), next.inserted)
+    swap_side(mut d, mut next)
+    d.undos.push(move next)
+    true
+}
+
+/// Shows a selection already on boundaries; returns whether it is a new one.
+priv fn show(mut d: Document, range: Range, reversed: bool) -> bool {
+    let next = Selection { range, reversed }
+    let changed = d.selected != next
+    d.selected = next
+    changed
+}
+
+priv fn go(mut d: Document, off: u64, selecting: bool) -> bool {
+    if selecting { d.select_to(off) } else { d.move_to(off) }
+}
+
+/// Selects from the drag's `anchor` through the `target` unit under the pointer at `off`.
+priv fn drag_over(mut d: Document, anchor: Range, target: Range, off: u64) -> bool {
+    if off < anchor.start {
+        d.set_selection(Range { start: target.start, end: anchor.end }, true)
+    } else {
+        d.set_selection(Range { start: anchor.start, end: target.end }, false)
+    }
+}
+
+/// Replaces `range` as one undo step, unless it already holds `text`.
+priv fn edit(mut d: Document, range: Range, text: str) -> bool {
+    let removed = d.buf.slice(range.start, range.end).to_owned()
+    if removed == text { return false }
+    d.buf.replace(range.start, range.end, text)
+    record(mut d, Edit { at: range.start, removed, inserted: text.clone(), selected: d.selected, state: d.state })
+    enter_new_state(mut d)
+    true
+}
+
+priv fn record(mut d: Document, move done: Edit) {
+    d.undos.push(move done)
+    d.redos.clear()
+}
+
+priv fn enter_new_state(mut d: Document) {
+    d.last_state = d.last_state + 1
+    d.state = d.last_state
+    d.revision = d.revision + 1
+}
+
+/// Trades the selection and state showing for the ones `e` holds, after its text was swapped.
+priv fn swap_side(mut d: Document, mut e: Edit) {
+    std.mem.swap(mut d.selected, mut e.selected)
+    std.mem.swap(mut d.state, mut e.state)
+    d.revision = d.revision + 1
+}
+
+/// Whether the running composition shows anything but the text it replaced.
+priv fn composition_changed(d: Document) -> bool {
+    if d.composition is .Some(c) { c.state != d.state } else { false }
+}
+
+/// Replaces the composed text without an undo entry; `finish_composition` records the whole
+/// composition once.
+priv fn recompose(mut d: Document, text: str) -> bool {
+    let .Some(c) = std.mem.take(mut d.composition) else { return false }
+    let changed = d.buf.slice(c.range.start, c.range.end) != text
+    if changed {
+        d.buf.replace(c.range.start, c.range.end, text)
+        c.range.end = c.range.start + text.len()
+        enter_new_state(mut d)
+        if text == c.original { d.state = c.state }
+    }
+    d.composition = .Some(move c)
+    changed
+}
+
+/// Ends the composition, keeping its text, as one undo step if it changed anything.
+priv fn finish_composition(mut d: Document) {
+    let .Some(c) = std.mem.take(mut d.composition) else { return }
+    if c.state == d.state { return }
+    let inserted = d.buf.slice(c.range.start, c.range.end).to_owned()
+    let Composition { range, original, selected, state } = move c
+    record(mut d, Edit { at: range.start, removed: move original, inserted, selected, state })
+}
+
+/// Ends the composition and restores what it replaced. Returns whether the text changed.
+priv fn cancel_composition(mut d: Document) -> bool {
+    let .Some(c) = std.mem.take(mut d.composition) else { return false }
+    let changed = c.state != d.state
+    if changed {
+        d.buf.replace(c.range.start, c.range.end, c.original)
+        d.state = c.state
+        d.revision = d.revision + 1
+    }
+    d.selected = c.selected
+    changed
+}

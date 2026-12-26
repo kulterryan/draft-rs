@@ -1,0 +1,83 @@
+/// What happens around each turn of the window loop.
+namespace draft
+
+/// The window and timers the state asks for.
+pub fn declare(app: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    if app.window_open {
+        sh.window_with(ui.app.MAIN, "${app.title()} - Draft", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(900.0, 650.0)
+                min: .Some(ui.app.Size.new(360.0, 240.0))
+            }
+            theme: if app.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        })
+        sh.on_close(.CloseWindow)
+        sh.on_change() { _i => .WindowChanged }
+    }
+    if app.autoscrolling { sh.every("autoscroll", std.time.millis(50), .Autoscroll) }
+    if app.session_at is .Some(at) { sh.at("session", at, .SaveSession) }
+    if app.autosave_at is .Some(at) { sh.at("autosave", at, .Autosave) }
+}
+
+/// Handles everything that arrived during a turn, then readies the next frame.
+pub fn turn(mut app: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { Files, Desk, ui.WindowHost } {
+    let had_window = app.window_open
+    app.now_ns = r.now_ns()
+    // The frame drawn just before this turn has a text area only if a tab was open in it.
+    let drawn = app.has_tab() && r.is_open(ui.app.MAIN)
+    let host = r.window_handle(ui.app.MAIN)
+    Surface.attach(host)
+    // Tabs measured before the window existed used a stand-in width.
+    if app.host == 0u64 && host != 0u64 { app.reset_layouts() }
+    app.host = host
+    if r.window(ui.app.MAIN) is .Some(w) {
+        app.win_w = w.w
+        app.win_h = w.h
+        if !app.menus_ready && draft.native.Native.install_menus() {
+            app.menus_ready = true
+            draft.native.Native.set_traffic_lights(12.0, 13.0)
+        }
+        // The first frame has to be laid out before a press can land in it.
+        app.refresh()
+    }
+    if app.drain() { r.invalidate(ui.app.MAIN) }
+    if app.edited_dot != app.is_dirty() {
+        app.edited_dot = app.is_dirty()
+        draft.native.Native.set_document_edited(app.edited_dot)
+    }
+    if app.focus_editor && r.is_open(ui.app.MAIN) {
+        if drawn {
+            app.focus_editor = false
+            let _ = r.send(mut app, ui.app.MAIN, .WindowChanged) { mut _a, move _m, mut c => c.focus(editor_id()) }
+        } else if app.has_tab() {
+            // The text area is not drawn yet; try again after the next frame.
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+    }
+    if app.quit { r.request_quit() }
+    if app.window_open != had_window { r.wake_now() }
+    app.sync_quit_ready()
+}
+
+/// Handles the queued messages and everything AppKit has waiting. Returns whether there was any.
+pub fn App.drain(mut app: App) -> bool needs { Files, Desk } {
+    let any = !app.queue.is_empty()
+    let queue = std.mem.take(mut app.queue)
+    for m in move queue {
+        app.handle(move m)
+        app.refresh()
+    }
+    while draft.native.Native.next_open_path() is .Some(path) { any = true; app.open_path(path) }
+    while draft.native.Native.next_command() is .Some(command) {
+        any = true
+        app.focus_editor = true
+        app.context_at = .None
+        app.run(command)
+        app.refresh()
+    }
+    while draft.native.Native.next_right_click() is .Some(p) { any = true; app.right_click(p.x, p.y) }
+    if draft.native.Native.fetch_poll() is .Some(reply) { any = true; app.checked(move reply) }
+    if any { app.refresh() }
+    any
+}

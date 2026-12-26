@@ -1,0 +1,181 @@
+/// Sessions, on an in-memory file system and environment.
+namespace draft.store
+
+priv fn saved(path: str) -> SessionTab {
+    SessionTab { path: .Some(path.clone()), content: .None, dirty: false }
+}
+
+/// The session read back from `text` as the session file.
+priv fn session_from(text: str) -> Option<Session> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    seed_config("notes-session", text)?
+    read_session()
+}
+
+priv fn dirty_tab(text: str) -> SessionTabView { SessionTabView { path: .None, content: .Some(text), dirty: true } }
+
+/// The draft file a tab's `text` is saved to.
+priv fn draft_name(tab: u64, text: str) -> str { "notes-session-drafts/tab-$tab-${text_hash(text)}.txt" }
+
+/// The names of the files in the draft directory, sorted.
+priv fn draft_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list("/home/.config/draft-app/notes-session-drafts")? { names.push(e.name.clone()) }
+    names.sort()
+    names
+}
+
+test "golden: session with saved, dirty and untitled tabs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        write_session(2, [
+            SessionTabView { path: .Some("/a b.txt"), content: .None, dirty: false },
+            SessionTabView { path: .Some("/\u{e9}\n"), content: .Some("draft \u{1f600}\r\n"), dirty: true },
+            SessionTabView { path: .None, content: .Some(""), dirty: false },
+        ])?
+        assert config_text("notes-session") == "session-version=1\nactive=2\ntab\npath=2f6120622e747874\ndirty=0\nend\ntab\npath=2fc3a90a\ndirty=1\ndraft=${std.enc.hex_str(draft_name(1, "draft \u{1f600}\r\n"))}\nend\ntab\ndirty=0\ndraft=${std.enc.hex_str(draft_name(2, ""))}\nend\n"
+        assert config_text(draft_name(1, "draft \u{1f600}\r\n")) == "draft \u{1f600}\r\n"
+        assert config_text(draft_name(2, "")) == ""
+        assert draft_files()?.len() == 2
+        assert read_session() == .Some(Session {
+            active_tab: 2,
+            tabs: [
+                saved("/a b.txt"),
+                SessionTab { path: .Some("/\u{e9}\n"), content: .Some("draft \u{1f600}\r\n"), dirty: true },
+                SessionTab { path: .None, content: .Some(""), dirty: false },
+            ],
+        })
+    }
+}
+
+test "golden: empty session reads as none" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        write_session(0, [])?
+        assert config_text("notes-session") == "session-version=1\nactive=0\n"
+        assert read_session() == .None
+    }
+}
+
+test "a shorter draft leaves nothing of the longer one before it" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        for text in ["a long first draft", "short"] {
+            write_session(0, [SessionTabView { path: .None, content: .Some(text), dirty: true }])?
+        }
+        assert config_text(draft_name(0, "short")) == "short"
+        assert draft_files()? == [std.path.file_name(draft_name(0, "short"))?]
+    }
+}
+
+test "a crash after the drafts but before the manifest leaves the old session whole" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let old = [SessionTabView { path: .None, content: .Some("old text"), dirty: true }]
+        write_session(0, old)?
+        let before = config_text("notes-session")
+        // The new draft is written, then the manifest write fails: a directory is in its way.
+        std.sys.Fs.remove("/home/.config/draft-app/notes-session")?
+        std.sys.Fs.make_dir_all("/home/.config/draft-app/notes-session/x")?
+        assert (try write_session(0, [SessionTabView { path: .None, content: .Some("new text"), dirty: true }])).is_err()
+        assert config_text(draft_name(0, "old text")) == "old text"
+        assert before.contains(std.enc.hex_str(draft_name(0, "old text")))
+    }
+}
+
+test "drafts the new manifest does not name are deleted, and manifest names keep working" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        write_session(0, [dirty_tab("a"), dirty_tab("b")])?
+        write_session(0, [dirty_tab("c")])?
+        assert draft_files()?.len() == 1
+        assert read_session() == .Some(Session { active_tab: 0, tabs: [SessionTab { path: .None, content: .Some("c"), dirty: true }] })
+        // The Rust version's names are plain `tab-N.txt`; they are read as before.
+        seed_config("notes-session-drafts/tab-0.txt", "rust draft")?
+        seed_config("notes-session", "session-version=1\nactive=0\ntab\ndirty=1\ndraft=${std.enc.hex_str("notes-session-drafts/tab-0.txt")}\nend\n")?
+        assert (read_session() ?? Session { active_tab: 0, tabs: [] }).tabs[0].content == .Some("rust draft")
+    }
+}
+
+test "a failed draft leaves the old session file alone" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        seed_config("notes-session", "/old\n")?
+        seed_config("notes-session-drafts", "in the way")?
+        assert (try write_session(0, [SessionTabView { path: .None, content: .Some("x"), dirty: true }])).is_err()
+        assert config_text("notes-session") == "/old\n"
+    }
+}
+
+test "legacy sessions, with and without an active line" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        assert session_from("active=1\n/a b\n/\u{e9}\n")? == .Some(Session { active_tab: 1, tabs: [saved("/a b"), saved("/\u{e9}")] })
+        assert session_from("/a\r\n\n/b")? == .Some(Session { active_tab: 0, tabs: [saved("/a"), saved("/b")] })
+        assert session_from("\n/a\n")? == .Some(Session { active_tab: 0, tabs: [saved("/a")] })
+        assert session_from("active=9\n/a\n/b\n")? == .Some(Session { active_tab: 1, tabs: [saved("/a"), saved("/b")] })
+        assert session_from("active=x\n/a\n/b\n")? == .Some(Session { active_tab: 0, tabs: [saved("/a"), saved("/b")] })
+        // Only the first line may be `active=`; later it is a path.
+        assert session_from("/a\nactive=1\n")? == .Some(Session { active_tab: 0, tabs: [saved("/a"), saved("active=1")] })
+        // An unknown version is not a manifest, so its lines are paths, as in Rust.
+        assert session_from("session-version=2\n")? == .Some(Session { active_tab: 0, tabs: [saved("session-version=2")] })
+        for text in ["", "\n\n", "active=3\n"] { assert session_from(text)? == .None }
+    }
+}
+
+test "manifest active tab is clamped and tolerates junk" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let cases = [("active=1\n", 1u64), ("active=2\n", 1), ("active=-1\n", 0), ("active=\n", 0), ("", 0), ("what\nactive=1\n", 1)]
+        for c in cases {
+            let got = session_from("session-version=1\n${c.0}tab\nend\ntab\nend\n")?
+            assert (got ?? Session { active_tab: 99, tabs: [] }).active_tab == c.1
+        }
+        assert session_from("session-version=1\ntab\nend\ntab\nend\nactive=1\n")? == .Some(Session {
+            active_tab: 1,
+            tabs: [SessionTab { path: .None, content: .None, dirty: false }, SessionTab { path: .None, content: .None, dirty: false }],
+        })
+        assert session_from("session-version=1\r\nactive=0\r\n")? == .None
+    }
+}
+
+/// The one tab in a manifest whose tab has `body`.
+priv fn tab_from(body: str) -> SessionTab needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let session = session_from("session-version=1\nactive=0\ntab\n$body")? ?? Session { active_tab: 0, tabs: [] }
+    if session.tabs.len() == 1 { session.tabs[0].clone() } else { saved("<not one tab>") }
+}
+
+test "malformed fields, dirty spellings and missing drafts" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let blank = SessionTab { path: .None, content: .None, dirty: false }
+        // Odd length, not hex, a sign, a space, not UTF-8.
+        for bad in ["2", "2f6", "zz", "+f", "2f 0", "ff", "c3"] {
+            assert tab_from("path=$bad\nend\n")? == blank
+            assert tab_from("draft=$bad\nend\n")? == blank
+            // The last line wins even when it is malformed.
+            assert tab_from("path=2f61\npath=$bad\nend\n")? == blank
+        }
+        assert tab_from("path=2F6A\nend\n")? == saved("/j")
+        assert tab_from("path=\nend\n")? == saved("")
+        for on in ["1", "true", "TRUE", "True"] { assert tab_from("dirty=$on\nend\n")?.dirty }
+        for off in ["0", "", "yes", "11", " 1"] { assert !tab_from("dirty=$off\nend\n")?.dirty }
+        // Never closed, with noise inside.
+        assert tab_from("noise\ntab\npath=2f61\ndirty=1")? == SessionTab { path: .Some("/a"), content: .None, dirty: true }
+        // The draft file is gone, so only the path is left.
+        assert tab_from("path=2f61\ndirty=1\ndraft=${std.enc.hex_str("notes-session-drafts/tab-7.txt")}\nend\n")?
+            == SessionTab { path: .Some("/a"), content: .None, dirty: true }
+        // An empty draft name is the config directory itself.
+        assert tab_from("draft=\nend\n")? == blank
+        seed("/elsewhere", "text")?
+        assert tab_from("draft=${std.enc.hex_str("/elsewhere")}\nend\n")?.content == .Some("text")
+    }
+}
+
+test "a session written from borrowed text round-trips a large document" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let text = "line \u{e9}\n".repeat(50000)
+        write_session(5, [SessionTabView { path: .None, content: .Some(text), dirty: true }])?
+        assert read_session() == .Some(Session { active_tab: 0, tabs: [SessionTab { path: .None, content: .Some(text.clone()), dirty: true }] })
+    }
+}

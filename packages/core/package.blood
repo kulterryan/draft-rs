@@ -1,0 +1,5 @@
+/// Document model: text buffer, boundaries, selection, editing and undo. Pure.
+Package {
+    name: "draft.core"
+    caps: []
+}

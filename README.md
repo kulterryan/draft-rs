@@ -1,11 +1,11 @@
 # Draft
 
-A minimal macOS text editor built with Rust and `gpui`.
+A minimal macOS text editor written in [Blood](https://github.com/anomalyco/blood). Blood is pre-alpha, so expect its tooling to change.
 
 ## Features
 
 - Multi-tab editing with tab switching, close controls, and a responsive tab bar: tab widths shrink proportionally to the available space (clamped between 72 px and 180 px) and the strip scrolls horizontally when many tabs are open; each tab badge shows the Command key icon followed by the tab number (1–9)
-- New, Open, Save, and Save As file operations for `.txt`, `.md`, and `.markdown` files with native dialogs via `rfd`; untitled saves default to `.txt`
+- New, Open, Save, and Save As file operations for `.txt`, `.md`, and `.markdown` files with native dialogs; untitled saves default to `.txt`
 - Files can also be opened from Finder using Open With or by double-clicking associated `.txt`, `.md`, and `.markdown` documents
 - Custom titlebar with native traffic lights, draggable titlebar regions, macOS double-click titlebar behavior, the active file name centered, and common actions in a Settings dropdown
 - Custom multiline editor with word wrap and Unicode grapheme-aware cursor movement/deletion
@@ -18,7 +18,7 @@ A minimal macOS text editor built with Rust and `gpui`.
 - Dirty indicators for unsaved changes in tab titles, the footer path, and the native macOS edited dot in the close button
 - Status bar with current file path, current line number, save state, and latest action/error message
 - Native macOS menus for app, file, tab, view, edit, and window actions
-- IME support through GPUI input handling and marked text ranges
+- IME support through marked text composition
 
 ## Keyboard Shortcuts
 
@@ -44,38 +44,52 @@ A minimal macOS text editor built with Rust and `gpui`.
 | Ctrl+Cmd+F | Toggle full screen |
 | Cmd+Q | Quit |
 | Enter | Insert newline |
+| Tab | Insert a tab |
 | Backspace | Delete previous grapheme or selection |
 | Delete | Delete next grapheme or selection |
 | Left / Right / Up / Down | Move cursor |
 | Page Up / Page Down | Move cursor by one page |
-| Shift+Left / Shift+Right | Extend selection |
+| Cmd+Left / Cmd+Right | Move to line start/end |
+| Cmd+Up / Cmd+Down | Move to document start/end |
 | Home / End | Move to line start/end |
+| Shift with any movement key above | Extend selection |
 
 ## Requirements
 
-Draft's supported and automated build target is macOS only.
+Draft's supported and automated build target is macOS only. It needs macOS 15.0 or later.
 
 - Xcode Command Line Tools: `xcode-select --install`
-- Rust via rustup
+- The Blood toolchain, version 0.0.23 (the version pinned in `workspace.blood`)
 
-`rust-toolchain.toml` pins Rust 1.96.0 with `rustfmt` and `clippy`. rustup automatically selects that toolchain in this repository. If it is not installed, run:
+Install Blood from a downloaded copy of the installer at its v0.0.23 tag, with its checksum verified:
 
 ```sh
-rustup toolchain install 1.96.0 --component rustfmt --component clippy
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  install.sh" | shasum -a 256 -c -
+sh install.sh --version 0.0.23
+export PATH="$HOME/.blood/bin:$PATH"
 ```
 
+The installer verifies the toolchain archive against the release's `SHA256SUMS.txt`. Its prebuilt macOS toolchain is for Apple Silicon (arm64).
+
 ## Development
+
+Fetch the packages pinned in `package.lock` once, and again whenever that file changes:
+
+```sh
+blood pkg fetch
+```
 
 Run the app locally:
 
 ```sh
-cargo run --locked
+blood run draft.main
 ```
 
-The debug executable is written to `target/debug/Draft`. To build without running:
+To build a debug executable without running it:
 
 ```sh
-cargo build --locked
+blood build draft.main --dev -o target/blood/draft-dev
 ```
 
 ## Checks
@@ -83,53 +97,30 @@ cargo build --locked
 CI runs these checks:
 
 ```sh
-cargo fmt --check
-cargo check --locked --all-targets
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
+blood check
+blood lint
+blood test
 ```
 
-After Cargo manifest or dependency changes, also run:
-
-```sh
-cargo metadata --locked --no-deps
-```
-
-## Release Build
-
-Build the release executable:
-
-```sh
-cargo build --release --locked
-```
-
-The release executable is written to `target/release/Draft`.
+`blood test` includes a test that opens an offscreen window. It runs on a developer Mac and in CI on GitHub's macOS runners.
 
 ## macOS App Bundle
 
-Install `cargo-bundle` once:
+Build an ad-hoc signed `Draft.app` with the app icon and document bindings for `.txt`, `.md`, and `.markdown` files:
 
 ```sh
-cargo install cargo-bundle --version 0.11.0 --locked
+scripts/bundle.sh
 ```
 
-Build `Draft.app` with the configured macOS icon and document bindings for `.txt`, `.md`, and `.markdown` files:
-
-```sh
-cargo app --locked
-```
-
-`cargo app --locked` is an alias for `cargo bundle --release --locked`. The app bundle is written to `target/release/bundle/osx/Draft.app`.
-
-Builds are host-native. There is no universal binary workflow.
+The release build is written to `target/blood/Draft.app`, or to `DRAFT_APP` when set (a relative path is relative to the directory you run the script from). The new app replaces the old one only after it is complete. Builds are host-native. There is no universal binary workflow.
 
 ## Update Metadata
 
-Ordinary local builds disable update checks. Release/update builds can enable them by embedding metadata at compile time:
+Ordinary local builds disable update checks. `scripts/bundle.sh` can enable them by compiling metadata into the app:
 
-- `DRAFT_ENABLE_UPDATES`: set to `1` to enable update checks
+- `DRAFT_ENABLE_UPDATES`: `1` or `true` to enable update checks, `0` or `false` to disable them
 - `DRAFT_UPDATE_REPO`: GitHub repository used for release update checks, in `owner/repository` form
-- `DRAFT_BUILD_SHA`: commit SHA for the build
+- `DRAFT_BUILD_SHA`: commit SHA for the build, in hexadecimal
 
 Build an app bundle with update metadata:
 
@@ -137,10 +128,10 @@ Build an app bundle with update metadata:
 DRAFT_ENABLE_UPDATES=1 \
 DRAFT_UPDATE_REPO=owner/repository \
 DRAFT_BUILD_SHA="$(git rev-parse HEAD)" \
-cargo app --locked
+scripts/bundle.sh
 ```
 
-These variables are compile-time settings; changing them requires rebuilding.
+The script builds a copy of the sources in a temporary directory and writes these values into that copy's `packages/store/build_info.blood`, so your working tree is never modified and several runs can go at once. Changing them requires rebuilding.
 
 ## Persistence
 
@@ -148,17 +139,21 @@ Draft stores app state under `$XDG_CONFIG_HOME/draft-app/` when `XDG_CONFIG_HOME
 
 Session state uses `notes-session` as a manifest and stores recoverable draft contents in `notes-session-drafts/`. Untitled tabs and dirty file-backed edits restore after relaunch. The Autosave Edits setting writes dirty file-backed tabs to their existing paths automatically; untitled tabs remain recoverable drafts until saved manually.
 
+## Layout
+
+- `app/` — the application (`draft.main`)
+- `packages/core` — text buffer, selection, editing and undo
+- `packages/layout` — word wrap, hit testing and window geometry
+- `packages/store` — settings, session and document files, update-release parsing
+- `packages/native` — AppKit bridge for menus, alerts and Finder opens
+
+The earlier Rust sources remain in `src/` for reference and are no longer built.
+
 ## Dependencies
 
-- `gpui` — UI framework
-- `open` — opens URLs in the default browser
-- `rfd` — native file dialogs
-- `semver` — version parsing for update checks
-- `serde` — serialization/deserialization for persisted settings
-- `unicode-segmentation` — grapheme-aware cursor movement and deletion
-- `ureq` — HTTP client used for the optional release update check
+Draft depends on the Blood packages `ui`, `ui.app`, `ui.desktop` and `semver`, fetched from the Blood repository and pinned in `package.lock`.
 
-See [docs/dependencies.md](docs/dependencies.md) for the vendored `block` compatibility patch.
+See [docs/dependencies.md](docs/dependencies.md) for details.
 
 ## Project Docs
 

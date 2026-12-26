@@ -1,0 +1,168 @@
+/// The whole app in an offscreen window: real event routing, layout and text measurement.
+namespace draft
+
+@derive(Copy)
+priv enum Host { Move { x: f32, y: f32 }, Down { x: f32, y: f32 }, Up { x: f32, y: f32 }, Text { ch: u32 }, Key { code: u32, mods: u32 }, Wheel { dy: f32 } }
+
+priv fn px(v: f32) -> i32 { (v * 16.0).to_i32() }
+
+/// Posts `ev` to the window and runs the loop until it has been handled and drawn.
+priv fn play(mut app: App, mut r: ui.app.Runner<ui.app.Main, Msg>, events: [Host]) needs { Files, Desk, ui.WindowHost } {
+    for ev in events {
+        let _ = r.with_window(ui.app.MAIN, |mut sh| {
+            let _ = match ev {
+                .Move { x, y } => sh.post_event(ui.engine.EV_MOVE, 0u32, px(x), px(y))
+                .Down { x, y } => sh.post_event(ui.engine.EV_DOWN, 0u32, px(x), px(y))
+                .Up { x, y } => sh.post_event(ui.engine.EV_UP, 0u32, px(x), px(y))
+                .Text { ch } => sh.post_event(ui.engine.EV_TEXT, 0u32, 0, ch.to_i32())
+                .Key { code, mods } => sh.post_event(ui.engine.EV_KEY, mods, code.to_i32(), 0)
+                .Wheel { dy } => sh.post_event(ui.engine.EV_SCROLL, 0u32, 0, px(-dy))
+            }
+        })
+        run(mut app, mut r, 2u64)
+    }
+}
+
+priv fn run(mut app: App, mut r: ui.app.Runner<ui.app.Main, Msg>, turns: u64) needs { Files, Desk, ui.WindowHost } {
+    for _ in 0..turns {
+        r.wake_now()
+        assert r.next(mut app, declare, { _id, a, mut v => draw(a, mut v) }, { mut a, move m, mut _c => a.queue.push(move m) })
+        turn(mut app, mut r)
+    }
+}
+
+test "typing, clicking controls and the menus work through the window" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, draft.native.Native.Test, ui.desktop.Host.Memory
+        ui.WindowHost, Surface.Live
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0u64)
+        r.font(MENLO, "Menlo")
+        let app = App.open()
+        run(mut app, mut r, 3u64)
+        assert r.is_open(ui.app.MAIN)
+        assert app.win_w == 900.0 && app.win_h == 650.0
+
+        // The editor has the focus from the start.
+        play(mut app, mut r, [.Text { ch: 104u32 }, .Text { ch: 105u32 }, .Key { code: 13u32, mods: 0u32 }, .Text { ch: 33u32 }])
+        assert app.tabs[0].doc.text() == "hi\n!"
+
+        // A click in the text moves the caret; a double click selects the word.
+        let at = app.frame.view
+        play(mut app, mut r, [.Move { x: at.x + 1.0, y: at.y + 5.0 }, .Down { x: at.x + 1.0, y: at.y + 5.0 }, .Up { x: at.x + 1.0, y: at.y + 5.0 }])
+        assert app.tabs[0].doc.cursor() == 0u64 && app.text_cursor
+
+        // "+" opens a tab, and typing goes to it without a click.
+        play(mut app, mut r, [.Move { x: 208.0, y: 57.0 }, .Down { x: 208.0, y: 57.0 }, .Up { x: 208.0, y: 57.0 }, .Text { ch: 122u32 }])
+        assert app.tabs.len() == 2u64 && app.active == 1u64 && app.tabs[1].doc.text() == "z"
+
+        // The first tab, then its close button, which asks about the unsaved text.
+        play(mut app, mut r, [.Move { x: 40.0, y: 57.0 }, .Down { x: 40.0, y: 57.0 }, .Up { x: 40.0, y: 57.0 }])
+        assert app.active == 0u64
+        draft.native.NativeCtrl.push_close_choice(.Discard)
+        play(mut app, mut r, [.Move { x: 173.0, y: 57.0 }, .Down { x: 173.0, y: 57.0 }, .Up { x: 173.0, y: 57.0 }])
+        assert app.tabs.len() == 1u64 && app.tabs[0].doc.text() == "z"
+
+        // The settings button, then Show Line Numbers, which leaves the menu open.
+        play(mut app, mut r, [.Move { x: 880.0, y: 20.0 }, .Down { x: 880.0, y: 20.0 }, .Up { x: 880.0, y: 20.0 }])
+        assert app.menu_open
+        play(mut app, mut r, [.Move { x: 200.0, y: 339.0 }, .Down { x: 200.0, y: 339.0 }, .Up { x: 200.0, y: 339.0 }])
+        assert app.prefs.show_line_numbers && app.menu_open
+        play(mut app, mut r, [.Key { code: 27u32, mods: 0u32 }])
+        assert !app.menu_open
+
+        // A right click opens the editing menu; Select All is its last row.
+        draft.native.NativeCtrl.push_right_click(draft.native.Point { x: 400.0, y: 300.0 })
+        run(mut app, mut r, 2u64)
+        assert app.context_at is .Some(_)
+        play(mut app, mut r, [.Move { x: 450.0, y: 450.0 }, .Down { x: 450.0, y: 450.0 }, .Up { x: 450.0, y: 450.0 }])
+        assert app.context_at is .None && app.tabs[0].doc.selected_text() == "z"
+
+        // Pressing outside it only closes it.
+        draft.native.NativeCtrl.push_right_click(draft.native.Point { x: 400.0, y: 300.0 })
+        run(mut app, mut r, 2u64)
+        play(mut app, mut r, [.Move { x: 700.0, y: 200.0 }, .Down { x: 700.0, y: 200.0 }, .Up { x: 700.0, y: 200.0 }])
+        assert app.context_at is .None && app.tabs[0].doc.selected_text() == "z"
+
+        // The titlebar drags the window.
+        draft.native.NativeCtrl.clear_calls()
+        play(mut app, mut r, [.Move { x: 300.0, y: 20.0 }, .Down { x: 300.0, y: 20.0 }, .Up { x: 300.0, y: 20.0 }])
+        assert draft.native.NativeCtrl.calls() == [draft.native.Call.BeginWindowDrag]
+
+        // The wheel scrolls a long note.
+        for _ in 0..60 { app.type_text("line\n") }
+        app.refresh()
+        let bottom = app.tabs[0].scroll_y
+        assert bottom > 0.0
+        play(mut app, mut r, [.Move { x: 300.0, y: 300.0 }, .Wheel { dy: -50.0 }])
+        assert app.tabs[0].scroll_y < bottom
+
+        // Closing the window keeps the app; the Dock icon brings the window back.
+        app.queue.push(.CloseWindow)
+        run(mut app, mut r, 2u64)
+        assert !r.is_open(ui.app.MAIN)
+        draft.native.NativeCtrl.push_command(.Reopen)
+        run(mut app, mut r, 3u64)
+        assert r.is_open(ui.app.MAIN)
+        play(mut app, mut r, [.Text { ch: 81u32 }])
+        assert app.tabs[0].doc.text().ends_with("Q")
+    }
+}
+
+test "Edit shortcuts reach the editor through the window" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, draft.native.Native.Test, ui.desktop.Host.Memory
+        ui.WindowHost, Surface.Live
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0u64)
+        r.font(MENLO, "Menlo")
+        let app = App.open()
+        run(mut app, mut r, 3u64)
+        play(mut app, mut r, [.Text { ch: 104u32 }, .Text { ch: 105u32 }])
+        assert app.tabs[0].doc.text() == "hi"
+
+        // Cmd+Z, Cmd+Shift+Z and Cmd+A are answered by the editor, not swallowed by the shell.
+        play(mut app, mut r, [.Key { code: 122u32, mods: 1u32 }])
+        assert app.tabs[0].doc.text() == "h"
+        play(mut app, mut r, [.Key { code: 122u32, mods: 3u32 }])
+        assert app.tabs[0].doc.text() == "hi"
+        play(mut app, mut r, [.Key { code: 97u32, mods: 1u32 }])
+        assert app.tabs[0].doc.selected_text() == "hi"
+        play(mut app, mut r, [.Text { ch: 120u32 }])
+        assert app.tabs[0].doc.text() == "x"
+    }
+}
+
+test "the first tab opened after closing every tab takes the keyboard focus" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, draft.native.Native.Test, ui.desktop.Host.Memory
+        ui.WindowHost, Surface.Live
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0u64)
+        r.font(MENLO, "Menlo")
+        let app = App.open()
+        run(mut app, mut r, 3u64)
+        assert app.host != 0u64
+        app.queue.push(.CloseTab { index: 0 })
+        run(mut app, mut r, 3u64)
+        assert app.tabs.is_empty()
+        run(mut app, mut r, 3u64)
+        draft.native.NativeCtrl.push_command(.NewTab)
+        run(mut app, mut r, 4u64)
+        assert app.tabs.len() == 1u64 && !app.focus_editor
+        play(mut app, mut r, [.Text { ch: 104u32 }, .Text { ch: 105u32 }])
+        assert app.tabs[0].doc.text() == "hi"
+    }
+}

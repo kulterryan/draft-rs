@@ -1,0 +1,351 @@
+/// Draws the app. Every height here is one `editor_rect` counts on.
+namespace draft
+
+priv const UI_PT: f32 = 12.0
+
+/// The styles shared by the window's controls, made once per frame.
+@derive(Copy)
+priv struct Looks {
+    t: Theme
+    text: ui.StyleId
+    muted: ui.StyleId
+    small: ui.StyleId
+    button: ui.StyleId
+    row: ui.StyleId
+    plain: ui.StyleId
+    panel: ui.StyleId
+}
+
+priv fn font(pt: f32) -> ui.Font { ui.Font.sized(pt, MENLO) }
+
+priv fn pad(l: f32, t: f32, r: f32, b: f32) -> ui.Insets { ui.Insets { left: l, top: t, right: r, bottom: b } }
+
+priv fn looks(t: Theme, mut v: ui.View<Msg>) -> Looks {
+    let button = ui.Style {
+        bg: .Some(t.control_bg), hover_bg: .Some(t.control_hover), pressed_bg: .Some(t.control_hover)
+        border: .Some(t.control_border), border_w: 1.0, radius: 2.0
+    }
+    Looks {
+        t
+        text: v.style(ui.Style { font: font(UI_PT), color: .Some(t.text) })
+        muted: v.style(ui.Style { font: font(11.0), color: .Some(t.muted) })
+        small: v.style(ui.Style { font: font(10.0), color: .Some(t.muted) })
+        button: v.style(button)
+        row: v.style(ui.Style { border: .None, border_w: 0.0, ..button })
+        plain: v.style(ui.Style { hover_bg: .Some(t.control_hover), pressed_bg: .Some(t.control_hover), radius: 2.0 })
+        panel: v.style(ui.Style { bg: .Some(t.toolbar_bg), border: .Some(t.border), border_w: 1.0, radius: 2.0, overlay: true })
+    }
+}
+
+/// A 1 point line across the window.
+priv fn rule(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    let s = v.style(ui.Style { bg: .Some(color) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: s })
+}
+
+/// An SF Symbol `pt` high in a square of its own.
+priv fn icon(mut v: ui.View<Msg>, symbol: str, pt: f32, color: ui.Color) {
+    v.system_symbol("icon", symbol, pt + 2.0, pt, 0u8, .Color { color })
+}
+
+pub fn draw(app: App, mut v: ui.View<Msg>) {
+    let t = Theme.of(app.dark)
+    let l = looks(t, mut v)
+    let root = v.style(ui.Style { bg: .Some(t.root_bg) })
+    v.stack("window", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            titlebar(app, l, mut v)
+            if app.menu_open { settings_menu(app, l, mut v) }
+            tab_bar(app, l, mut v)
+            if app.update is .Some(u) { update_banner(u.version, l, mut v) }
+            editor(app, l, mut v)
+            footer(app, l, mut v)
+        }
+        tooltip(app, l, mut v)
+        if app.context_at is .Some(at) { context_menu(at, l, mut v) }
+    }
+}
+
+priv fn titlebar(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(l.t.titlebar_bg) })
+    let name = v.style(ui.Style { font: font(13.0), color: .Some(l.t.text) })
+    v.row("titlebar", ui.Box { h: .Fixed(TITLEBAR_H - 1.0), align: .Center, gap: 8.0, pad: pad(80.0, 0.0, 8.0, 0.0), style: bar }) { mut v =>
+        v.space()
+        v.text("name", fit(app.title(), 13.0, app.win_w - 200.0), name)
+        v.space()
+        v.row("settings", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: l.plain }) { mut v =>
+            icon(mut v, "gearshape", 14.0, l.t.text)
+        }
+        v.on_click(.ToggleMenu)
+        v.describe(0u8, "Settings")
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { button, clicks } => if button == ui.Button.Left { .Send(.TitlebarPress { clicks }) } else { .Pass }
+        _ => .Pass
+    } }
+    rule(mut v, "titlebar-line", l.t.titlebar_border)
+}
+
+priv fn settings_menu(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style { bg: .Some(l.t.toolbar_bg), border: .Some(l.t.border), border_w: 1.0, radius: 2.0 })
+    v.col("menu-space", ui.Box { h: .Fixed(MENU_H), pad: pad(8.0, 4.0, 8.0, 8.0) }) { mut v =>
+        v.col("menu", ui.Box { h: .Fill, gap: 4.0, pad: pad(9.0, 9.0, 9.0, 9.0), style: panel }) { mut v =>
+            menu_label(mut v, "File", l)
+            menu_item(mut v, "New", "doc", .NewFile, l)
+            menu_item(mut v, "Open", "folder", .OpenFile, l)
+            menu_item(mut v, "Save", "square.and.arrow.down", .SaveFile, l)
+            menu_item(mut v, "Save As", "square.and.arrow.down.on.square", .SaveFileAs, l)
+            menu_label(mut v, "Tabs", l)
+            menu_item(mut v, "New Tab", "plus.square", .NewTab, l)
+            menu_item(mut v, "Close Tab", "xmark", .CloseTab, l)
+            menu_item(mut v, "Next Tab", "chevron.right", .NextTab, l)
+            menu_item(mut v, "Previous Tab", "chevron.left", .PreviousTab, l)
+            menu_label(mut v, "View", l)
+            menu_item(mut v, if app.prefs.show_line_numbers { "Hide Line Numbers" } else { "Show Line Numbers" }, "list.number", .ToggleLineNumbers, l)
+            menu_item(mut v, if app.prefs.show_footer_line_number { "Hide Footer Line Number" } else { "Show Footer Line Number" }, "number", .ToggleFooterLineNumber, l)
+            menu_item(mut v, if app.prefs.autosave_edits { "Disable Autosave Edits" } else { "Enable Autosave Edits" }, "arrow.triangle.2.circlepath", .ToggleAutosave, l)
+            menu_item(mut v, if app.dark { "Light Mode" } else { "Dark Mode" }, "circle.lefthalf.filled", .ToggleTheme, l)
+        }
+    }
+}
+
+priv fn menu_label(mut v: ui.View<Msg>, label: str, l: Looks) {
+    v.row(label, ui.Box { h: .Fixed(MENU_LABEL_H), align: .End }) { mut v => v.text("label", label, l.muted) }
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, label: str, symbol: str, command: draft.native.Command, l: Looks) {
+    // The key is the symbol: labels change as settings do.
+    v.row(symbol, ui.Box { h: .Fixed(MENU_ITEM_H), align: .Center, gap: 8.0, pad: pad(8.0, 0.0, 8.0, 0.0), style: l.row }) { mut v =>
+        icon(mut v, symbol, 12.0, l.t.muted)
+        v.text("label", label, l.text)
+    }
+    v.on_click(.Menu { command })
+}
+
+priv fn tab_bar(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(l.t.toolbar_bg) })
+    let strip = v.style(ui.Style { clip_children: true })
+    let (tab_w, strip_w) = draft.layout.tab_widths(app.tabs.len(), app.win_w)
+    v.row("tab-bar", ui.Box { h: .Fixed(TABBAR_H - 1.0), align: .Center, gap: 4.0, pad: pad(8.0, 0.0, 8.0, 0.0), style: bar }) { mut v =>
+        if !app.tabs.is_empty() {
+            v.row("tabs", ui.Box { w: .Fixed(strip_w), h: .Fixed(24.0), gap: 4.0, style: strip }) { mut v =>
+                let (_, fit) = app.tab_strip()
+                // One past the last whole tab, which shows cut off.
+                for i in app.first_tab..std.num.min(app.first_tab + fit + 1, app.tabs.len()) { tab(app, i, tab_w, l, mut v) }
+            }
+        }
+        v.on_input() { move e => match e.kind {
+            .Wheel { dx, dy, .. } => {
+                let d = if dx.abs() > dy.abs() { dx } else { dy }
+                if d > 2.0 { .Send(.ScrollTabs { by: 1 }) } else if d < -2.0 { .Send(.ScrollTabs { by: -1 }) } else { .Take }
+            }
+            _ => .Pass
+        } }
+        v.row("new-tab", ui.Box { w: .Fixed(32.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: l.button }) { mut v =>
+            icon(mut v, "plus", 12.0, l.t.text)
+        }
+        v.on_click(.Menu { command: .NewTab })
+        v.describe(0u8, "New tab")
+    }
+    rule(mut v, "tab-line", l.t.border)
+}
+
+priv fn tab(app: App, i: u64, w: f32, l: Looks, mut v: ui.View<Msg>) {
+    let active = i == app.active
+    let look = v.style(ui.Style {
+        bg: .Some(if active { l.t.editor_bg } else { l.t.control_bg })
+        hover_bg: .Some(l.t.control_hover), pressed_bg: .Some(l.t.control_hover)
+        border: .Some(if active { l.t.cursor } else { l.t.control_border }), border_w: 1.0, radius: 2.0
+    })
+    let badge = v.style(ui.Style { border: .Some(l.t.control_border), border_w: 1.0, radius: 2.0 })
+    v.row_at("tab", i, ui.Box { w: .Fixed(w), h: .Fixed(24.0), align: .Center, gap: 4.0, pad: pad(8.0, 0.0, 6.0, 0.0), style: look }) { mut v =>
+        let taken: f32 = 14.0 + 20.0 + (if i < 9 { 34.0 } else { 0.0 })
+        v.text("name", fit(app.tabs[i].title(), UI_PT, w - taken), l.text)
+        v.space()
+        if i < 9 {
+            v.row("shortcut", ui.Box { w: .Hug, h: .Fixed(16.0), align: .Center, gap: 2.0, pad: pad(4.0, 0.0, 4.0, 0.0), style: badge }) { mut v =>
+                icon(mut v, "command", 8.0, l.t.muted)
+                v.text("digit", "${i + 1}", l.small)
+            }
+        }
+        v.row("close", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: l.plain }) { mut v =>
+            icon(mut v, "xmark", 8.0, l.t.muted)
+        }
+        v.on_click(.CloseTab { index: i })
+        v.describe(0u8, "Close tab")
+    }
+    v.on_click(.SwitchTab { index: i })
+}
+
+priv fn update_banner(version: str, l: Looks, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(l.t.toolbar_bg), clip_children: true })
+    v.row("banner", ui.Box { h: .Fixed(BANNER_H - 1.0), align: .Center, gap: 8.0, pad: pad(12.0, 0.0, 12.0, 0.0), style: bar }) { mut v =>
+        v.text("message", "Draft $version is available. You are running ${draft.store.VERSION}.", l.text)
+        v.space()
+        banner_button(mut v, "Download Update", .DownloadUpdate, l)
+        banner_button(mut v, "Later", .DismissUpdate, l)
+    }
+    rule(mut v, "banner-line", l.t.border)
+}
+
+priv fn banner_button(mut v: ui.View<Msg>, label: str, move msg: Msg, l: Looks) {
+    v.row(label, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: l.button }) { mut v =>
+        v.text("label", label, l.text)
+    }
+    v.on_click(move msg)
+}
+
+/// The text area's node, which holds the keyboard focus.
+pub fn editor_id() -> ui.Id { ui.key("window").child("page").child("editor").child("frame").child("text") }
+
+priv fn editor(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let outer = v.style(ui.Style { bg: .Some(l.t.editor_outer_bg) })
+    let inner = v.style(ui.Style { bg: .Some(l.t.editor_bg), border: .Some(l.t.border), border_w: 1.0, radius: 2.0, clip_children: true })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("editor", ui.Box { h: .Fill, pad: pad(8.0, 8.0, 8.0, 8.0), style: outer }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, pad: pad(9.0, 9.0, 9.0, 9.0), style: inner }) { mut v =>
+            if !app.has_tab() {
+                let note = v.style(ui.Style { font: font(EDITOR_PT), color: .Some(l.t.muted) })
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("note", "No open notes. Create a new tab or open a file.", note)
+                }
+            } else {
+                v.stack("text", ui.Box { h: .Fill, style: clip }) { mut v => paint_text_area(app, l.t, mut v) }
+                v.on_input() { move e =>
+                    let wanted = match e.kind {
+                        .Down { button, .. } => button == ui.Button.Left
+                        // The pointer matters while a button is held or its shape has to change.
+                        .Move => app.drag is .Some(_) || app.grab is .Some(_) || app.frame.bar is .Some(_) || !app.text_cursor
+                        .Up { .. } | .Cancel | .Leave | .Wheel { .. } | .Text { .. } | .Composing { .. } => true
+                        .Key { key, .. } => wants_key(key, e.mods)
+                        _ => false
+                    }
+                    if wanted { .Send(.Editor { event: move e }) } else { .Pass }
+                }
+                v.describe(0u8, current_line_text(app))
+            }
+        }
+    }
+}
+
+/// What a screen reader says the text area holds: the caret's line.
+priv fn current_line_text(app: App) -> str {
+    let d = app.tabs[app.active].doc
+    let r = d.buffer().line_range(d.current_line() - 1)
+    d.buffer().slice(r.start, d.buffer().floor_char_boundary(std.num.min(r.end, r.start + 1000))).to_owned()
+}
+
+priv fn paint_text_area(app: App, t: Theme, mut v: ui.View<Msg>) {
+    let f = app.frame
+    for r in f.selected { fill(mut v, r, t.selection, 0.0) }
+    for r in f.composing { fill(mut v, r, t.text, 0.0) }
+    if f.caret is .Some(r) { fill(mut v, r, t.cursor, 0.0) }
+    if f.bar is .Some(b) {
+        fill(mut v, b.track, t.control_bg, 0.0)
+        fill(mut v, b.thumb, t.control_border, 0.0)
+    }
+    let text = app.tabs[app.active].doc.text()
+    let digits = "${app.tabs[app.active].doc.buffer().line_count()}".len()
+    for r in f.rows {
+        if app.prefs.show_line_numbers && r.number > 0 {
+            let number = "${r.number}"
+            let lead = " ".repeat(digits - std.num.min(number.len(), digits))
+            // Eight points a digit is what the gutter allows, which 13 point Menlo fits.
+            let _ = v.paint_text("$lead$number", ui.PaintText {
+                at: ui.Rect.new(4.0, r.y, f.gutter - 4.0, LINE_H), color: t.muted, font: font(13.0)
+            })
+        }
+        if r.end > r.start {
+            let _ = v.paint_text(text[r.start..r.end], ui.PaintText {
+                at: ui.Rect.new(f.gutter, r.y, 100000.0, LINE_H), color: t.text, font: font(EDITOR_PT)
+            })
+        }
+    }
+}
+
+priv fn fill(mut v: ui.View<Msg>, r: draft.layout.Rect, color: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, r.y, r.w, r.h), fill: color, radius })
+}
+
+priv fn footer(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(l.t.toolbar_bg), clip_children: true })
+    rule(mut v, "footer-line", l.t.border)
+    v.row("footer", ui.Box { h: .Fixed(FOOTER_H - 1.0), align: .Center, gap: 8.0, pad: pad(8.0, 0.0, 8.0, 0.0), style: bar }) { mut v =>
+        v.row("path", ui.Box { w: .Hug }) { mut v => v.text("name", fit(app.title(), 11.0, app.win_w * 0.35), l.muted) }
+        v.on_input() { move _e => .Pass }
+        if app.prefs.show_footer_line_number {
+            v.text("bar", "|", l.muted)
+            v.text("line", "Line ${if app.has_tab() { app.tabs[app.active].doc.current_line() } else { 1u64 }}", l.muted)
+        }
+        v.text("bar2", "|", l.muted)
+        v.row("status", ui.Box { w: .Hug }) { mut v => v.text("message", fit(app.status, 11.0, status_room(app)), l.muted) }
+        v.on_input() { move _e => .Pass }
+        v.space()
+        v.text("saved", if app.is_dirty() { "Unsaved changes" } else { "Saved" }, l.muted)
+    }
+}
+
+/// How much of the status fits between the name and the saved state.
+priv fn status_room(app: App) -> f32 {
+    app.win_w - text_width(fit(app.title(), 11.0, app.win_w * 0.35), 11.0) - 230.0
+}
+
+/// The full path or the status detail, above the footer while the pointer is on its short form.
+priv fn tooltip(app: App, l: Looks, mut v: ui.View<Msg>) {
+    let bar = ui.key("window").child("page").child("footer")
+    let text = ""
+    let x: f32 = 8.0
+    if v.is_hovered(bar.child("path")) {
+        if app.has_tab() { if app.tabs[app.active].doc.path() is .Some(p) { text = p.clone() } }
+    } else if v.is_hovered(bar.child("status")) {
+        if app.detail is .Some(d) { text = d.clone() }
+        x = 8.0 + text_width(fit(app.title(), 11.0, app.win_w * 0.35), 11.0)
+    }
+    if text.is_empty() { return }
+    let shown = fit(text, 11.0, app.win_w - 32.0)
+    let look = v.style(ui.Style {
+        bg: .Some(l.t.control_bg), border: .Some(l.t.border), border_w: 1.0, radius: 2.0, overlay: true, blocks_input: false
+    })
+    let ink = v.style(ui.Style { font: font(11.0), color: .Some(l.t.text) })
+    let left = std.num.max(std.num.min(x, app.win_w - text_width(shown, 11.0) - 26.0), 8.0)
+    v.row("tooltip-place", ui.Box { pad: pad(left, app.win_h - FOOTER_H - 28.0, 0.0, 0.0) }) { mut v =>
+        v.row("tooltip", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: pad(9.0, 0.0, 9.0, 0.0), style: look }) { mut v =>
+            v.text("text", shown, ink)
+        }
+    }
+}
+
+priv fn context_menu(at: draft.layout.Rect, l: Looks, mut v: ui.View<Msg>) {
+    // Covers the window, so that a press anywhere else closes the menu.
+    let cover = v.style(ui.Style { overlay: true })
+    v.stack("context-cover", ui.Box { h: .Fill, pad: pad(at.x, at.y, 0.0, 0.0), style: cover }) { mut v =>
+        v.col("context", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), gap: 4.0, pad: pad(9.0, 9.0, 9.0, 9.0), style: l.panel }) { mut v =>
+            context_item(mut v, "Undo", .Undo, l)
+            context_item(mut v, "Redo", .Redo, l)
+            context_item(mut v, "Cut", .Cut, l)
+            context_item(mut v, "Copy", .Copy, l)
+            context_item(mut v, "Paste", .Paste, l)
+            context_item(mut v, "Select All", .SelectAll, l)
+        }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { .. } => .Send(.CloseContext)
+        _ => .Pass
+    } }
+    v.key(.Escape, ui.Mods {}, .CloseContext)
+}
+
+priv fn context_item(mut v: ui.View<Msg>, label: str, command: draft.native.Command, l: Looks) {
+    v.row(label, ui.Box { h: .Fixed(22.0), align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: l.row }) { mut v =>
+        v.text("label", label, l.text)
+    }
+    v.on_click(.Context { command })
+}
+
+/// Roughly how wide `text` is in Menlo, whose cells are 0.602 of its size.
+priv fn text_width(text: str, pt: f32) -> f32 { text.str_width().to_f32() * pt * 0.602 }
+
+/// `text`, cut short with an ellipsis to fit in `w` points.
+priv fn fit(text: str, pt: f32, w: f32) -> str {
+    ui.tokens.fit(text, std.num.max((w / (pt * 0.602)).floor().to_u64(), 1u64), .Right)
+}

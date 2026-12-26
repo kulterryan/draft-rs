@@ -1,0 +1,5 @@
+/// Word wrap, hit testing, scrolling and chrome geometry. Pure; text is measured through a service.
+Package {
+    name: "draft.layout"
+    caps: []
+}

@@ -1,0 +1,8 @@
+/// Build-time constants. `scripts/bundle.sh` builds a copy of this file with its values replaced;
+/// this file itself stays as it is.
+namespace draft.store
+
+pub const VERSION: str = "0.1.0"
+pub const UPDATES_ENABLED: bool = false
+pub const UPDATE_REPO: str = "kulterryan/draft-rs"
+pub const BUILD_SHA: str = ""

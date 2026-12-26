@@ -1,0 +1,640 @@
+namespace draft.layout
+
+/// ASCII 9, CJK 15, emoji 18, combining marks nothing, Hebrew right to left, tabs to the next 28.
+priv layer Fake: Measure {
+    fn advance() -> f32 { 9.0 }
+    fn offsets(text: str, at: [u64], mut out: [f32]) -> bool { fake_offsets(text, at, mut out) }
+}
+
+priv fn fake_offsets(text: str, at: [u64], mut out: [f32]) -> bool {
+    // Mirrors the host: nothing to say about empty text, and offsets must ascend.
+    if text.is_empty() || text.contains("\n") { return false }
+    let total: f32 = 0.0
+    let rtl = text.starts_with("ש")
+    let pos: u64 = 0
+    let x: f32 = 0.0
+    if rtl { total = text.str_width().to_f32() * 9.0 }
+    for i in 0..at.len() {
+        if at[i] < pos { return false }
+        while pos < at[i] {
+            let c = text.cluster_at(pos)
+            let ch = std.text.decode_char(text, pos).c
+            x = if ch == 9 { ((x / 28.0).floor() + 1.0) * 28.0 }
+                else if c.width < 2 { x + 9.0 }
+                else if ch >= 0x1F000 { x + 18.0 }
+                else { x + 15.0 }
+            pos = c.end
+        }
+        out[i] = if rtl { total - x } else { x }
+    }
+    true
+}
+
+/// `Fake` that counts how often it is asked to measure.
+priv service Calls { fn calls() -> u64 }
+
+priv layer Counting: Measure, Calls {
+    let n: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+    fn advance() -> f32 { 9.0 }
+    fn offsets(text: str, at: [u64], mut out: [f32]) -> bool {
+        std.sync.Shared.with_mutex<u64, ()>(n, |mut c: u64| { c += 1 })
+        fake_offsets(text, at, mut out)
+    }
+    fn calls() -> u64 { std.sync.Shared.with_mutex<u64, u64>(n, |mut c: u64| -> u64 { c }) }
+}
+
+/// Fails the test when anything is measured.
+priv layer CellsOnly: Measure {
+    fn advance() -> f32 { 9.0 }
+    fn offsets(_text: str, _at: [u64], mut _out: [f32]) -> bool {
+        assert false
+        false
+    }
+}
+
+/// A host that cannot measure.
+priv layer Broken: Measure {
+    fn advance() -> f32 { 9.0 }
+    fn offsets(_text: str, _at: [u64], mut out: [f32]) -> bool {
+        if out.len() > 0 { out[0] = 777.0 }
+        false
+    }
+}
+
+priv fn starts_of(s: str) -> Vec<u64> {
+    let v: Vec<u64> = [0]
+    let b: [u8] = s
+    for i in 0..b.len() { if b[i] == 10u8 { v.push(i + 1) } }
+    v
+}
+
+priv fn laid(s: str, w: f32) -> Layout needs { Measure } {
+    let l = Layout.new()
+    l.sync(s, starts_of(s), 1, w)
+    l
+}
+
+/// The rows' text, joined with `|`.
+priv fn shown(s: str, w: f32) -> str needs { Measure } {
+    let l = laid(s, w)
+    let out = ""
+    for i in 0..l.row_count() {
+        if i > 0 { out.push("|") }
+        out.push(s[l.row(i).start..l.row(i).end])
+    }
+    out
+}
+
+test "an empty or unsynced document has one empty row" {
+    provide { CellsOnly } {
+        let l = Layout.new()
+        assert l.row_count() == 1
+        assert l.row(5) == Row { line: 0, start: 0, end: 0 }
+        assert l.row_for_offset(3) == 0
+        assert l.offset_for_point("", 50.0, 50.0, 0.0, 22.0) == 0
+        assert l.x_for_offset("", 0, 9) == 0.0
+        assert laid("", 90.0).rows().len() == 1
+        // Asking about text that was never synced must not trap.
+        assert l.x_for_offset("abc", 7, 2) == 0.0
+    }
+}
+
+test "lines, blank lines and a trailing newline each get a row" {
+    provide { CellsOnly } {
+        let l = laid("ab\n\ncd\n", 900.0)
+        assert l.row_count() == 4
+        assert l.row(0) == Row { line: 0, start: 0, end: 2 }
+        assert l.row(1) == Row { line: 1, start: 3, end: 3 }
+        assert l.row(2) == Row { line: 2, start: 4, end: 6 }
+        assert l.row(3) == Row { line: 3, start: 7, end: 7 }
+    }
+}
+
+test "ASCII wraps at words without measuring" {
+    provide { CellsOnly } {
+        assert shown("hello world again", 90.0) == "hello |world |again"
+        assert shown("0123456789", 90.0) == "0123456789"
+        assert shown("0123456789a", 90.0) == "0123456789|a"
+        assert shown("ab 0123456789abc d", 90.0) == "ab |0123456789|abc d"
+        assert shown("abc", 1.0) == "a|b|c"
+        assert shown("abc", -5.0) == "a|b|c"
+    }
+}
+
+test "trailing spaces hang past the edge" {
+    provide { CellsOnly } {
+        assert shown("0123456789     abc", 90.0) == "0123456789     |abc"
+        assert shown("0123456789     ", 90.0) == "0123456789     "
+        assert shown("          x", 90.0) == "          |x"
+    }
+}
+
+test "CRLF line breaks are not part of a row" {
+    provide { CellsOnly } {
+        let l = laid("ab\r\n\r\ncd", 90.0)
+        assert l.row_count() == 3
+        assert l.row(0) == Row { line: 0, start: 0, end: 2 }
+        assert l.row(1) == Row { line: 1, start: 4, end: 4 }
+        assert l.row(2) == Row { line: 2, start: 6, end: 8 }
+        // Between the CR and the LF still means the first row.
+        assert l.row_for_offset(3) == 0
+        assert l.x_for_offset("ab\r\n\r\ncd", 0, 3) == 18.0
+    }
+}
+
+test "wide text, emoji sequences and marks wrap between graphemes" {
+    provide { Fake } {
+        assert shown("日本語日本語日", 45.0) == "日本語|日本語|日"
+        assert shown("ab 日本語", 60.0) == "ab |日本語"
+        assert shown("👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧", 36.0) == "👨‍👩‍👧👨‍👩‍👧|👨‍👩‍👧"
+        assert shown("👨‍👩‍👧x", 5.0) == "👨‍👩‍👧|x"
+        assert shown("cafe\u{301} cafe\u{301}", 45.0) == "cafe\u{301} |cafe\u{301}"
+        assert shown("aa\u{a0}bb cc", 45.0) == "aa\u{a0}bb |cc"
+        // The mark belongs to the last hanging space.
+        assert shown("abcde  \u{301}x", 45.0) == "abcde  \u{301}|x"
+    }
+}
+
+test "tabs are measured from the start of their row" {
+    provide { Fake } {
+        assert shown("\tab\tcd", 46.0) == "\tab\t|cd"
+        assert shown("\tabcdef\tx", 82.0) == "\tabcdef\t|x"
+        let s = "abcd\tefgh\tij"
+        let l = laid(s, 76.0)
+        assert shown(s, 76.0) == "abcd\t|efgh\tij"
+        assert l.x_for_offset(s, 1, 10) == 56.0
+    }
+}
+
+test "a line far longer than one measuring window wraps throughout" {
+    provide { Fake } {
+        let s = ""
+        for _ in 0..500 { s.push("é") }
+        let l = laid(s, 90.0)
+        assert l.row_count() == 50
+        for i in 0..50 { assert l.row(i) == Row { line: 0, start: i * 20, end: i * 20 + 20 } }
+        // Tabs narrower than a cell of the window estimate and long blank runs widen the window.
+        let blank = ""
+        for _ in 0..300 { blank.push("\t") }
+        blank.push("x")
+        assert laid(blank, 90.0).row_count() == 2
+    }
+}
+
+test "right to left text wraps by width" {
+    provide { Fake } {
+        let s = "שלום שלום"
+        let l = laid(s, 45.0)
+        assert l.row_count() == 2
+        assert l.row(1).start == 9
+        assert l.x_for_offset(s, 1, 9) == 36.0
+        assert l.offset_for_x(s, 1, 36.0) == 9
+        assert l.offset_for_x(s, 1, -3.0) == 17
+        assert l.selection_span(s, 1, 9, 17, 17) == .Some((0.0, 36.0))
+    }
+}
+
+test "text falls back to cells when it cannot be measured" {
+    provide { Broken } {
+        assert shown("ééééé", 27.0) == "ééé|éé"
+        let l = laid("日本x", 900.0)
+        assert l.x_for_offset("日本x", 0, 6) == 36.0
+        assert l.x_for_offset("日本x", 0, 0) == 0.0
+        assert l.offset_for_x("日本x", 0, 20.0) == 3
+    }
+}
+
+test "malformed input does not trap" {
+    provide { Fake } {
+        let l = Layout.new()
+        l.sync("héllo", [], 1, 90.0)
+        assert l.row_count() == 1
+        l.sync("héllo", [0, 2, 1, 99], 2, 90.0)
+        l.sync("h\nx", [0], 3, 90.0)
+        l.sync("abc", [2], 4, 90.0)
+        let nan: f32 = 0.0 / 0.0
+        l.sync("héllo", [0], 5, nan)
+        assert l.row_count() >= 1
+        let _ = l.offset_for_point("héllo", nan, nan, nan, 0.0)
+        assert l.x_for_offset("h", 9, 99) >= 0.0
+        assert l.x_for_offset("héllo", 0, 2) >= 0.0
+    }
+}
+
+test "an offset belongs to the row that starts there, otherwise to the row it ends" {
+    provide { CellsOnly } {
+        let l = laid("hello world\nx", 54.0)
+        assert l.row_count() == 3
+        assert l.row_for_offset(0) == 0
+        assert l.row_for_offset(5) == 0
+        assert l.row_for_offset(6) == 1
+        assert l.row_for_offset(11) == 1
+        assert l.row_for_offset(12) == 2
+        assert l.row_for_offset(13) == 2
+        assert l.row_for_offset(999) == 2
+        assert l.is_line_start_row(0)
+        assert !l.is_line_start_row(1)
+        assert l.is_line_start_row(2)
+        assert !l.is_line_start_row(3)
+        assert !l.is_line_end_row(0)
+        assert l.is_line_end_row(1)
+    }
+}
+
+test "x and offset convert both ways" {
+    provide { CellsOnly } {
+        let s = "hello world"
+        let l = laid(s, 54.0)
+        assert l.x_for_offset(s, 0, 3) == 27.0
+        assert l.x_for_offset(s, 1, 6) == 0.0
+        assert l.x_for_offset(s, 1, 0) == 0.0
+        assert l.x_for_offset(s, 0, 11) == 54.0
+        assert l.offset_for_x(s, 0, 13.0) == 1
+        assert l.offset_for_x(s, 0, 14.0) == 2
+        assert l.offset_for_x(s, 0, -4.0) == 0
+        // The end of a wrapped row would show on the next one.
+        assert l.offset_for_x(s, 0, 500.0) == 5
+        assert l.offset_for_x(s, 1, 500.0) == 11
+    }
+    provide { Fake } {
+        let s = "a日👨‍👩‍👧é"
+        let l = laid(s, 900.0)
+        assert l.x_for_offset(s, 0, 4) == 24.0
+        assert l.offset_for_x(s, 0, 10.0) == 1
+        assert l.offset_for_x(s, 0, 32.0) == 4
+        assert l.offset_for_x(s, 0, 34.0) == 22
+        assert l.offset_for_x(s, 0, 999.0) == s.len()
+        let one = laid("👨‍👩‍👧日", 5.0)
+        assert one.offset_for_x("👨‍👩‍👧日", 0, 500.0) == 0
+    }
+}
+
+test "a point finds its row and column" {
+    provide { CellsOnly } {
+        let s = "abc\ndef\nghi"
+        let l = laid(s, 900.0)
+        assert l.offset_for_point(s, 9.0, 25.0, 0.0, 22.0) == 5
+        assert l.offset_for_point(s, 9.0, 3.0, 44.0, 22.0) == 9
+        assert l.offset_for_point(s, 9.0, -30.0, 22.0, 22.0) == 5
+        assert l.offset_for_point(s, 9.0, 4000.0, 0.0, 22.0) == 9
+        assert l.offset_for_point(s, -9.0, 22.0, 0.0, 22.0) == 4
+    }
+}
+
+test "selection spans" {
+    provide { CellsOnly } {
+        let s = "hello world\n\nx"
+        let l = laid(s, 54.0)
+        assert l.selection_span(s, 0, 1, 3, 11) == .Some((9.0, 27.0))
+        // A selection over a soft wrap has no line break stub.
+        assert l.selection_span(s, 0, 1, 8, 11) == .Some((9.0, 54.0))
+        assert l.selection_span(s, 1, 1, 8, 11) == .Some((0.0, 18.0))
+        assert l.selection_span(s, 1, 1, 12, 11) == .Some((0.0, 51.0))
+        // Only the line break is selected.
+        assert l.selection_span(s, 1, 11, 12, 11) == .Some((45.0, 51.0))
+        assert l.selection_span(s, 0, 11, 12, 11) == .None
+        assert l.selection_span(s, 2, 0, 14, 12) == .Some((0.0, 6.0))
+        assert l.selection_span(s, 3, 0, 14, 14) == .Some((0.0, 9.0))
+        assert l.selection_span(s, 0, 3, 3, 11) == .None
+        assert l.selection_span(s, 9, 0, 14, 14) == .None
+        // CRLF, with a line end that counts the CR.
+        let c = "ab\r\ncd"
+        assert laid(c, 90.0).selection_span(c, 0, 0, 4, 3) == .Some((0.0, 24.0))
+        assert laid(c, 90.0).selection_span(c, 0, 0, 4, 2) == .Some((0.0, 24.0))
+    }
+    provide { Fake } {
+        // A zero-width character still shows.
+        assert laid("\u{301}é", 90.0).selection_span("\u{301}é", 0, 0, 2, 4) == .Some((0.0, 9.0))
+    }
+}
+
+test "sync does nothing until the revision or the width changes" {
+    provide { CellsOnly } {
+        let l = laid("one two", 900.0)
+        l.sync("changed\n", [0, 8], 1, 900.0)
+        assert l.row_count() == 1
+        l.sync("one two", [0], 1, 40.0)
+        assert l.row_count() == 2
+        l.sync("one\ntwo\nx", [0, 4, 8], 2, 40.0)
+        assert l.row_count() == 3
+    }
+}
+
+test "only changed lines are measured again" {
+    provide { Fake } {
+        let l = laid("日本\none\n語", 90.0)
+        provide { CellsOnly } {
+            let s = "日本\none two\nthree\n語"
+            l.sync(s, starts_of(s), 2, 90.0)
+            assert l.row_count() == 4
+            assert l.row(3) == Row { line: 3, start: 21, end: 24 }
+        }
+    }
+}
+
+priv const PIECES: [str; 14] = ["a", "word ", " ", "   ", "\n", "\n\n", "\r\n", "\r", "\t", "日本", "e\u{301}", "👨‍👩‍👧", "\u{301}", "longerthantherow"]
+
+priv fn random_text(mut r: std.rand.Rng, n: u64) -> str {
+    let s = ""
+    for _ in 0..n { s.push(PIECES[r.below(14)]) }
+    s
+}
+
+priv fn random_edit(mut r: std.rand.Rng, s: str) -> str {
+    let a = s.floor_char_boundary(r.below(s.len() + 1))
+    let b = if r.below(3) == 0 { a } else { s.floor_char_boundary(std.num.min(a + r.below(30), s.len())) }
+    let mid = r.below(4)
+    let out = s[0..a].clone()
+    out.push(random_text(mut r, mid))
+    out.push(s[std.num.max(a, b)..s.len()])
+    out
+}
+
+test "incremental layouts equal layouts from scratch" (seed: u64) {
+    provide { Fake } {
+        let r = std.rand.seeded(seed)
+        for _ in 0..25 {
+            let n = r.below(80)
+            let s = random_text(mut r, n)
+            let w = 5.0 + r.below(200).to_f32()
+            let l = laid(s, w)
+            for step in 0..30 {
+                s = random_edit(mut r, s)
+                // Now and then two edits land in one sync.
+                if r.below(4) == 0 { s = random_edit(mut r, s) }
+                l.sync(s, starts_of(s), step + 2, w)
+                let fresh = laid(s, w)
+                assert l.rows() == fresh.rows()
+                let kept: [u8] = l.seen
+                let want: [u8] = s
+                assert kept == want
+            }
+        }
+    }
+}
+
+test "rows cover the text, fit, and agree with the caret" (seed: u64) {
+    provide { Fake } {
+        let r = std.rand.seeded(seed + 1000)
+        for _ in 0..60 {
+            let n = r.below(60)
+            let s = random_text(mut r, n)
+            let w = 5.0 + r.below(200).to_f32()
+            let l = laid(s, w)
+            let starts = starts_of(s)
+            for i in 0..l.row_count() {
+                let row = l.row(i)
+                assert l.row_for_offset(row.start) == i
+                assert l.row_for_offset(row.end) == if l.is_line_end_row(i) { i } else { i + 1 }
+                if l.is_line_start_row(i) { assert row.start == starts[row.line] }
+                else { assert row.start == l.row(i - 1).end && row.end > row.start }
+                // Without the spaces that may hang, a row fits unless it is one grapheme.
+                let body = row.end
+                while body > row.start && is_break_space(std.text.decode_char(s, s.prev_grapheme(body)).c) {
+                    body = s.prev_grapheme(body)
+                }
+                if s[row.start..body].grapheme_count() > 1 {
+                    assert l.x_for_offset(s, i, body) <= w + 0.01
+                }
+                let hit = l.offset_for_x(s, i, r.below(300).to_f32())
+                assert l.row_for_offset(hit) == i
+                assert l.offset_for_x(s, i, l.x_for_offset(s, i, hit)) == hit
+            }
+        }
+    }
+}
+
+/// The rows of the whole text with the wrapping as it was before widths were remembered: every
+/// line is measured as often as it takes, nothing is kept.
+priv fn ref_rows(text: str, line_starts: [u64], wrap_w: f32) -> Vec<Row> needs { Measure } {
+    let cell = cell_width()
+    let width = if wrap_w > 1.0 { wrap_w } else { 1.0 }
+    let cols = std.num.clamp(((width + EPS) / cell).floor(), 1.0, 1000000000.0).to_u64()
+    let rows: Vec<Row> = []
+    old_wrap_lines(mut rows, text, line_starts, 0, line_starts.len(), Limits { width, cell, cols })
+    if rows.is_empty() { rows.push(Row { line: 0, start: 0, end: 0 }) }
+    rows
+}
+
+/// Appends the rows of the logical lines `from..to`.
+priv fn old_wrap_lines(mut rows: Vec<Row>, text: str, line_starts: [u64], from: u64, to: u64, lim: Limits) needs { Measure } {
+    let b: [u8] = text
+    let sc = Scratch { at: [], xs: [] }
+    for line in from..to {
+        let start = snap(text, line_starts[line])
+        let next = if line + 1 < line_starts.len() { std.num.max(snap(text, line_starts[line + 1]), start) } else { b.len() }
+        let end = next
+        if end > start && b[end - 1] == 10u8 {
+            end -= 1
+            if end > start && b[end - 1] == 13u8 { end -= 1 }
+        }
+        let at = start
+        while true {
+            let stop = old_row_end(text, at, end, lim, mut sc)
+            rows.push(Row { line, start: at, end: stop })
+            if stop >= end { break }
+            at = stop
+        }
+    }
+}
+
+/// Where the row that starts at `at` ends, on a line that ends at `end`.
+priv fn old_row_end(text: str, at: u64, end: u64, lim: Limits, mut sc: Scratch) -> u64 needs { Measure } {
+    let b: [u8] = text
+    // One byte past the first cell that does not fit: a byte after that cannot change the cells.
+    let probe = std.num.min(end, at + lim.cols + 2)
+    if printable(b, at, probe) {
+        let over = at + lim.cols
+        if over >= end { return end }
+        let i = over
+        while i < end && b[i] == 32u8 { i += 1 }
+        if i == end { return end }
+        if i == over {
+            while i > at && b[i - 1] != 32u8 { i -= 1 }
+            return if i > at { i } else { over }
+        }
+        // A combining mark could still attach to the last hanging space.
+        if b[i] < 128u8 { return i }
+    }
+    old_measured_old_row_end(text, at, end, lim, mut sc)
+}
+
+/// `row_end` for text that needs measuring. It measures from the row's own start, as the row is
+/// drawn, which is what makes tabs land right; and only a window a little longer than the row,
+/// so that a very long line costs linear time.
+priv fn old_measured_old_row_end(text: str, at: u64, end: u64, lim: Limits, mut sc: Scratch) -> u64 needs { Measure } {
+    let line: view str = text[at..end]
+    let b: [u8] = line
+    let window = lim.cols + 8
+    sc.at.clear()
+    sc.at.push(0)
+    let pos: u64 = 0
+    while true {
+        while pos < b.len() && sc.at.len() <= window {
+            pos = std.text.next_grapheme_bytes(b, pos)
+            sc.at.push(pos)
+        }
+        measure_into(line[0..pos], sc.at, mut sc.xs)
+        let shape = direction(sc.xs)
+        let x: f32 = 0.0
+        let brk: u64 = 0
+        for i in 1..sc.at.len() {
+            let (c0, c1) = (sc.at[i - 1], sc.at[i])
+            x += cluster_width(sc.xs[i - 1], sc.xs[i], shape, lim.cell)
+            if is_break_space(std.text.decode_char(line, c0).c) {
+                brk = c1
+            } else if x > lim.width + EPS {
+                return at + if brk > 0 { brk } else if c0 > 0 { c0 } else { c1 }
+            }
+        }
+        if pos >= b.len() { return end }
+        window = window * 2
+    }
+    end
+}
+
+
+priv const MIXED: [str; 20] = ["a", "ab cd ", " ", "\t", "\t\t", "\tif x ", "\n", "\n", "\r\n", "日本", "日本語の", "é", "→", "e\u{301}", "👨‍👩‍👧", "\u{301}", "שלום", "\u{a0}", "wordwordword", "a\tb"]
+
+priv fn mixed_text(mut r: std.rand.Rng, n: u64) -> str {
+    let s = ""
+    for _ in 0..n { s.push(MIXED[r.below(20)]) }
+    s
+}
+
+priv fn mixed_edit(mut r: std.rand.Rng, s: str) -> str {
+    let a = s.floor_char_boundary(r.below(s.len() + 1))
+    let b = if r.below(3) == 0 { a } else { s.floor_char_boundary(std.num.min(a + r.below(30), s.len())) }
+    let out = s[0..a].clone()
+    out.push(mixed_text(mut r, r.below(4)))
+    out.push(s[std.num.max(a, b)..s.len()])
+    out
+}
+
+/// Syncs `l` to `s` at width `w` and checks the rows against the reference.
+priv fn sync_equals_ref(mut l: Layout, s: str, rev: u64, w: f32) needs { Measure } {
+    let starts = starts_of(s)
+    l.sync(s, starts, rev, w)
+    assert l.rows() == ref_rows(s, starts, w).view_of()
+    let seen: [u8] = l.seen
+    let want: [u8] = s
+    assert seen == want
+    // One width per line, and no more.
+    assert l.memo.widths.len() == starts.len()
+}
+
+test "remembering widths lays out as before, through resizes and edits" (seed: u64) {
+    provide { Fake } {
+        let r = std.rand.seeded(seed + 2000)
+        for _ in 0..25 {
+            let s = mixed_text(mut r, r.below(70))
+            let w = 5.0 + r.below(300).to_f32()
+            let l = Layout.new()
+            sync_equals_ref(mut l, s, 1, w)
+            for step in 0..40 {
+                let k = r.below(6)
+                // A new width, an edit, both at once, or the same width again.
+                if k < 3 { w = if r.below(4) == 0 { 5.0 + r.below(1200).to_f32() } else { std.num.max(w + r.below(41).to_f32() - 20.0, 1.0) } }
+                if k == 3 || k == 4 { s = mixed_edit(mut r, s) }
+                if k == 5 {
+                    s = mixed_edit(mut r, s)
+                    w = 5.0 + r.below(300).to_f32()
+                }
+                sync_equals_ref(mut l, s, step + 2, w)
+            }
+        }
+    }
+}
+
+test "remembering widths lays out as before when the host cannot measure" (seed: u64) {
+    provide { Broken } {
+        let r = std.rand.seeded(seed + 3000)
+        for _ in 0..10 {
+            let s = mixed_text(mut r, r.below(50))
+            let w = 5.0 + r.below(300).to_f32()
+            let l = Layout.new()
+            sync_equals_ref(mut l, s, 1, w)
+            for step in 0..20 {
+                if r.below(2) == 0 { w = 5.0 + r.below(400).to_f32() } else { s = mixed_edit(mut r, s) }
+                sync_equals_ref(mut l, s, step + 2, w)
+            }
+        }
+    }
+}
+
+test "text that is surely narrow enough is not measured line by line" {
+    provide { Counting } {
+        // 4000 lines of a tab, ASCII and Japanese; only the three kinds of piece are asked about.
+        let s = ""
+        for _ in 0..1000 { s.push("\tif (x) { return 1; }\n日本語のテキストです\n\t\t日本x y\nplain line\n") }
+        let l = laid(s, 900.0)
+        assert l.row_count() == 4001
+        assert Calls.calls() <= 12
+        assert l.memo.widths.len() == 4001
+        let all = ref_rows(s, starts_of(s), 900.0)
+        assert l.rows() == all.view_of()
+    }
+}
+
+test "a new width measures only the lines that no longer fit" {
+    provide { Counting } {
+        let s = ""
+        for _ in 0..50 { s.push("\tab cd\n日本語\n\t日本語日本語日本語日本語日本語日本語\nplain line\n") }
+        let l = laid(s, 900.0)
+        let first = Calls.calls()
+        // Wider, and narrower while the bound of every line still fits, ask nothing more.
+        l.sync(s, starts_of(s), 2, 1200.0)
+        l.sync(s, starts_of(s), 3, 500.0)
+        l.sync(s, starts_of(s), 4, 800.0)
+        assert Calls.calls() == first
+        assert l.row_count() == 201
+        // The bound of the long line (about 400) no longer shows that it fits: it is measured once,
+        // and that it is 298 wide is then known for good.
+        l.sync(s, starts_of(s), 5, 350.0)
+        assert l.row_count() == 201
+        let measured = Calls.calls()
+        assert measured - first == 50
+        l.sync(s, starts_of(s), 6, 300.0)
+        l.sync(s, starts_of(s), 7, 900.0)
+        assert Calls.calls() == measured
+        // Narrower than the long line, only that line is measured again, once for each of its rows.
+        l.sync(s, starts_of(s), 8, 200.0)
+        assert l.row_count() > 201
+        assert Calls.calls() - measured <= 50 * 4
+        assert l.rows() == ref_rows(s, starts_of(s), 200.0).view_of()
+    }
+}
+
+test "a changed line is measured by itself and the rest stays known" {
+    provide { Counting } {
+        let s = "\tab cd\n日本語\n\t日本語日本語日本語日本語日本語日本語\nplain line\n"
+        let l = laid(s, 900.0)
+        let before = Calls.calls()
+        let t = "\tab cd\n日本語x\n\t日本語日本語日本語日本語日本語日本語\nplain line\n"
+        l.sync(t, starts_of(t), 2, 900.0)
+        // The edited line is bounded by what is known of its pieces; nothing needs the host.
+        assert Calls.calls() == before
+        assert l.rows() == ref_rows(t, starts_of(t), 900.0).view_of()
+        l.sync(t, starts_of(t), 3, 60.0)
+        assert l.rows() == ref_rows(t, starts_of(t), 60.0).view_of()
+    }
+}
+
+test "widths are kept per line through edits that add and remove lines" (seed: u64) {
+    provide { Fake } {
+        let r = std.rand.seeded(seed + 4000)
+        let s = mixed_text(mut r, 60)
+        let l = Layout.new()
+        sync_equals_ref(mut l, s, 1, 200.0)
+        for step in 0..60 {
+            // Breaks inserted and deleted: the memo must follow the lines.
+            let a = s.floor_char_boundary(r.below(s.len() + 1))
+            let out = s[0..a].clone()
+            if r.below(2) == 0 { out.push("\n\t日本\n") } else { out.push("") }
+            let cut = s.floor_char_boundary(std.num.min(a + r.below(6), s.len()))
+            out.push(s[cut..s.len()])
+            s = out
+            sync_equals_ref(mut l, s, step + 2, if r.below(5) == 0 { 100.0 + r.below(300).to_f32() } else { 200.0 })
+        }
+    }
+}

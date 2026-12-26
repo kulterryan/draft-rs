@@ -1,29 +1,33 @@
 # Dependencies
 
-Draft uses a local Cargo patch for `block`:
+Draft is written in Blood 0.0.23, the toolchain version pinned in `workspace.blood`. Blood is pre-alpha.
 
-```toml
-[patch.crates-io]
-block = { path = "vendor/block-0.1.6" }
-```
+## Blood packages
 
-## Vendored `block` Patch
+Draft's packages (`app`, `packages/core`, `packages/layout`, `packages/store`, `packages/native`) have these external dependencies, declared in each `package.blood`:
 
-The crate at `vendor/block-0.1.6` is a vendored copy of the upstream `block` 0.1.6 crate. It exists as a compatibility patch for the macOS Objective-C block support used through the app's GUI dependency stack.
+- `ui`, `ui.app` and `ui.desktop`: window, UI and desktop services, used by `app`
+- `semver`: version parsing for update checks, used by `draft.store`
 
-The vendored crate is used only as a patched dependency pulled in by `[patch.crates-io]`; it is not listed directly in `[dependencies]`. Its upstream `Cargo.toml` declares a `[dev-dependencies]` path entry (`test_utils`) referencing a local `test_utils/` directory that does not exist in this repository. That path is a dev-only dependency of the vendored crate itself and is not part of the Draft application build; it is never compiled when building or testing Draft.
+`package.lock` pins them to the Blood repository (`https://github.com/anomalyco/blood.git`) at tag `v0.0.23`, with a commit and content hash for each. Commit `package.lock` with any dependency change.
 
-Keep this patch narrow. It should only carry compatibility changes needed for this project to build and run on supported macOS/Rust toolchains.
+`ui`, `ui.app` and `ui.desktop` may call native code, so `app/package.blood` allows it for them explicitly. Keep such permissions narrow and review them when updating.
+
+## Native code
+
+`packages/native` compiles `mac/draft_mac.m` and links AppKit and Foundation. It provides the app menus, alerts, right-click menu, Finder opens and update-check requests that `ui` does not expose.
+
+## Rust sources
+
+The Rust sources in `src/`, `Cargo.toml` and `Cargo.lock` remain as the reference for the rewrite and are not built by CI or the release workflow. The `block` compatibility patch in `vendor/block-0.1.6` belongs to that Cargo build only, and Draft in Blood does not use it. Remove it with the Rust sources.
 
 ## License and Provenance
 
-The upstream `block` crate metadata lists Steven Sheldon as author and MIT as the license. The vendored copy retains the upstream README and Cargo metadata so provenance stays visible.
+The vendored `block` crate is a copy of upstream `block` 0.1.6 (author Steven Sheldon, MIT). It retains the upstream README and Cargo metadata so provenance stays visible.
 
 Draft itself is MIT licensed. Keep third-party license notices intact when updating vendored code.
 
 ## Maintenance Guidance
 
-- Prefer removing the patch when upstream dependencies no longer require it.
-- When changing the vendored crate, document why the local change is still needed.
-- Compare against the upstream `block` 0.1.6 source before refreshing the vendor copy.
-- After dependency changes, run `cargo metadata --locked --no-deps`, `cargo build`, and `cargo test` as appropriate.
+- When changing dependencies, run `blood check`, `blood lint` and `blood test`.
+- Compare `package.lock` before and after an update, and review what changed.

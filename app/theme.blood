@@ -1,0 +1,44 @@
+/// The dark and light palettes.
+namespace draft
+
+@derive(Copy)
+pub struct Theme {
+    root_bg: ui.Color
+    toolbar_bg: ui.Color
+    titlebar_bg: ui.Color
+    titlebar_border: ui.Color
+    editor_outer_bg: ui.Color
+    editor_bg: ui.Color
+    border: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    control_bg: ui.Color
+    control_hover: ui.Color
+    control_border: ui.Color
+    cursor: ui.Color
+    selection: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn Theme.of(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            root_bg: rgb(0x101418u32), toolbar_bg: rgb(0x171c22u32)
+            titlebar_bg: ui.Color.from_rgb(0x151b22u32, 0.85), titlebar_border: ui.Color.from_rgb(0xd6e4ffu32, 0.14)
+            editor_outer_bg: rgb(0x0f1317u32), editor_bg: rgb(0x111820u32)
+            border: rgb(0x2b3540u32), text: rgb(0xd7dde5u32), muted: rgb(0x8d99a6u32)
+            control_bg: rgb(0x202832u32), control_hover: rgb(0x2a3440u32), control_border: rgb(0x3b4654u32)
+            cursor: rgb(0x7db7ffu32), selection: rgb(0x557db7u32)
+        }
+    } else {
+        Theme {
+            root_bg: rgb(0xf5f7fbu32), toolbar_bg: rgb(0xffffffu32)
+            titlebar_bg: ui.Color.from_rgb(0xffffffu32, 0.88), titlebar_border: ui.Color.from_rgb(0x5c6f8au32, 0.18)
+            editor_outer_bg: rgb(0xeef2f7u32), editor_bg: rgb(0xffffffu32)
+            border: rgb(0xd6dde8u32), text: rgb(0x1f2937u32), muted: rgb(0x64748bu32)
+            control_bg: rgb(0xf8fafcu32), control_hover: rgb(0xe2e8f0u32), control_border: rgb(0xcbd5e1u32)
+            cursor: rgb(0x2563ebu32), selection: ui.Color.from_rgb(0x2563ebu32, 0.2)
+        }
+    }
+}

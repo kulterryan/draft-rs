@@ -1,0 +1,61 @@
+/// Settings, session and document files, and update-release parsing.
+/// Formats and locations match the Rust app byte for byte, in both directions.
+namespace draft.store
+
+/// Where the config file `name` lives, or `.None` without `XDG_CONFIG_HOME` and `HOME`.
+priv fn config_file(name: str) -> Option<str> needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let base = if !xdg.is_empty() {
+        move xdg
+    } else {
+        let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+        std.path.join(home, ".config")
+    }
+    .Some(std.path.join(std.path.join(base, "draft-app"), name))
+}
+
+/// The text of config file `name`. When it is missing, reads `legacy_name` from the home
+/// directory and copies it to the new location, leaving the legacy file alone.
+priv fn read_config(name: str, legacy_name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = config_file(name) else { return .None }
+    if path_exists(path) { return read_file(path) }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    let .Some(content) = read_file(std.path.join(home, legacy_name)) else { return .None }
+    write_config_quiet(name, content)
+    .Some(move content)
+}
+
+/// The text of config file `name`, without any legacy fallback.
+priv fn read_config_only(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = config_file(name) else { return .None }
+    read_file(path)
+}
+
+/// Writes config file `name`, making its directory, through a temp file renamed over it so a
+/// crash or full disk leaves the old file. Does nothing without a config location.
+priv fn write_config(name: str, content: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let .Some(path) = config_file(name) else { return }
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write_atomic(path, content)?
+}
+
+/// `write_config` for preferences whose loss is not worth reporting.
+priv fn write_config_quiet(name: str, content: str) needs { std.sys.Fs, std.sys.Env } {
+    let _ = try write_config(name, content)
+}
+
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Truncates and rewrites `path` through any symlink, keeping its inode and permissions.
+/// `std.sys.Fs.write` renames a new file over it, which would lose all three.
+priv fn write_in_place(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, bytes)?
+}

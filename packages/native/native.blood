@@ -1,0 +1,97 @@
+/// The macOS features Draft needs that `ui` and `ui.desktop` do not offer.
+///
+/// Call everything from the main thread. Native events wait in queues: after each
+/// `ui.app.Runner.next`, call `next_command`, `next_open_path`, `next_right_click` and
+/// `fetch_poll` until they return `.None`. A new event ends `ui`'s wait, so no timer is needed.
+namespace draft.native
+
+/// Something the user asked for from a menu, a shortcut or the Dock.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    NewFile
+    NewTab
+    CloseTab
+    CloseWindow
+    OpenFile
+    SaveFile
+    SaveFileAs
+    NextTab
+    PreviousTab
+    /// Cmd+1 to Cmd+9, as an index from 0 to 8. There may be fewer tabs than that.
+    SwitchTab { index: u64 }
+    ToggleLineNumbers
+    ToggleFooterLineNumber
+    ToggleAutosave
+    ToggleTheme
+    CheckForUpdates
+    Undo
+    Redo
+    Cut
+    Copy
+    Paste
+    SelectAll
+    /// From the menu, Cmd+Q, the Dock or a log-out.
+    Quit
+    /// The Dock icon was clicked and no window was open.
+    Reopen
+}
+
+/// A position in content-view points from the window's top-left corner.
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+/// The answer to `Native.confirm_close`.
+@derive(Copy, Eq, Show)
+pub enum CloseChoice { Save, Discard, Cancel }
+
+/// The icon and tone of `Native.alert`.
+@derive(Copy, Eq, Show)
+pub enum AlertLevel { Info, Warning, Error }
+
+/// How a fetch ended. Any HTTP status is a `Response`; `Failed` means no usable response.
+@derive(Eq, Show)
+pub enum FetchResult {
+    Response { status: u16, body: Vec<u8> }
+    Failed { message: str }
+}
+
+/// Native macOS services. `Native.Live` talks to AppKit and `Native.Test` is scripted.
+pub service Native {
+    /// Prepares the app for Finder opens and Dock events. Call before the first window opens.
+    fn bootstrap()
+    /// Builds Draft's menus. Call once a window exists; returns `false` if `ui` has no menu bar yet.
+    fn install_menus() -> bool
+    /// Says whether a quit may end the app at once. While `false`, Cmd+Q aside, a quit from the
+    /// Dock or a log-out is queued as `Command.Quit` and refused. Starts `false`. The caller must
+    /// only say `true` when nothing is left to save and nothing is waiting to be handled.
+    fn set_quit_ready(ready: bool)
+    /// Takes the oldest waiting command.
+    fn next_command() -> Option<Command>
+    /// Takes the oldest path opened from Finder, the Dock or `open -a`.
+    fn next_open_path() -> Option<str>
+    /// Takes the oldest right click or Ctrl+click on a `ui` window's content.
+    fn next_right_click() -> Option<Point>
+    /// Shows or hides the unsaved dot in the window's close button.
+    fn set_document_edited(edited: bool)
+    /// Zooms, minimizes or does nothing, as System Settings says for a titlebar double-click.
+    fn titlebar_double_click()
+    /// Lets the window follow the mouse until release. Call while the left button is down.
+    /// Returns `false` when there is no press to follow or the window is full screen.
+    fn begin_window_drag() -> bool
+    /// Puts the close button's top-left corner at `(x, y)` and keeps it there, for every window.
+    fn set_traffic_lights(x: f32, y: f32)
+    /// Asks what to do with unsaved changes to `name`. Blocks until answered.
+    fn confirm_close(name: str) -> CloseChoice
+    /// Shows a message with an OK button. Blocks until dismissed.
+    fn alert(level: AlertLevel, title: str, body: str)
+    /// Asks a Yes or No question. Blocks until answered; Escape means No.
+    fn confirm(title: str, body: str) -> bool
+    /// Starts an HTTPS GET limited to 15 seconds and 4 MB. Returns `false` if the URL is not
+    /// HTTPS, or if `fetch_poll` has not yet returned the previous result.
+    fn fetch_start(url: str, user_agent: str) -> bool
+    /// Takes the fetch result once there is one.
+    fn fetch_poll() -> Option<FetchResult>
+}

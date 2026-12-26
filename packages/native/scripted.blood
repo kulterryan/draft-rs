@@ -1,0 +1,148 @@
+/// `Native.Test`: an in-memory `Native`, scripted and inspected through `NativeCtrl`.
+namespace draft.native
+
+/// One recorded call. The queue readers (`next_*`, `fetch_poll`) are not recorded.
+@derive(Eq, Show)
+pub enum Call {
+    Bootstrap
+    InstallMenus
+    SetQuitReady { ready: bool }
+    SetDocumentEdited { edited: bool }
+    TitlebarDoubleClick
+    BeginWindowDrag
+    SetTrafficLights { x: f32, y: f32 }
+    ConfirmClose { name: str }
+    Alert { level: AlertLevel, title: str, body: str }
+    Confirm { title: str, body: str }
+    FetchStart { url: str, user_agent: str }
+}
+
+/// Scripts the answers of `Native.Test` and shows what was called.
+pub service NativeCtrl {
+    /// Queues a command for `next_command`.
+    fn push_command(command: Command)
+    /// Queues a path for `next_open_path`.
+    fn push_open_path(path: str)
+    /// Queues a point for `next_right_click`.
+    fn push_right_click(at: Point)
+    /// Queues an answer for `confirm_close`. With none queued, it answers `.Cancel`.
+    fn push_close_choice(choice: CloseChoice)
+    /// Queues an answer for `confirm`. With none queued, it answers `false`.
+    fn push_confirm(yes: bool)
+    /// Finishes the running fetch. With none running, the next `fetch_start` gets this result.
+    fn push_fetch(result: FetchResult)
+    /// Every call so far, oldest first.
+    fn calls() -> Vec<Call>
+    /// Forgets the recorded calls and keeps everything queued.
+    fn clear_calls()
+}
+
+priv struct Script {
+    commands: Vec<Command> = []
+    paths: Vec<str> = []
+    clicks: Vec<Point> = []
+    choices: Vec<CloseChoice> = []
+    confirms: Vec<bool> = []
+    fetches: Vec<FetchResult> = []
+    fetching: bool = false
+    calls: Vec<Call> = []
+}
+
+priv fn pop_front<T>(mut v: Vec<T>) -> Option<T> {
+    if v.is_empty() { return .None }
+    .Some(v.try_remove(0u64)?)
+}
+
+pub layer Native.Test: Native, NativeCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex<Script>(Script {})
+
+    fn push_command(command: Command) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.commands.push(command) })
+    }
+    fn push_open_path(path: str) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.paths.push(path.clone()) })
+    }
+    fn push_right_click(at: Point) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.clicks.push(at) })
+    }
+    fn push_close_choice(choice: CloseChoice) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.choices.push(choice) })
+    }
+    fn push_confirm(yes: bool) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.confirms.push(yes) })
+    }
+    fn push_fetch(result: FetchResult) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.fetches.push(result.clone()) })
+    }
+    fn calls() -> Vec<Call> {
+        std.sync.Shared.with_mutex<Script, Vec<Call>>(state, |mut s: Script| -> Vec<Call> { s.calls.clone() })
+    }
+    fn clear_calls() {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.clear() })
+    }
+
+    fn bootstrap() {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.Bootstrap) })
+    }
+    fn install_menus() -> bool {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.InstallMenus) })
+        true
+    }
+    fn set_quit_ready(ready: bool) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.SetQuitReady { ready }) })
+    }
+    fn next_command() -> Option<Command> {
+        std.sync.Shared.with_mutex<Script, Option<Command>>(state, |mut s: Script| -> Option<Command> { pop_front(mut s.commands) })
+    }
+    fn next_open_path() -> Option<str> {
+        std.sync.Shared.with_mutex<Script, Option<str>>(state, |mut s: Script| -> Option<str> { pop_front(mut s.paths) })
+    }
+    fn next_right_click() -> Option<Point> {
+        std.sync.Shared.with_mutex<Script, Option<Point>>(state, |mut s: Script| -> Option<Point> { pop_front(mut s.clicks) })
+    }
+    fn set_document_edited(edited: bool) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.SetDocumentEdited { edited }) })
+    }
+    fn titlebar_double_click() {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.TitlebarDoubleClick) })
+    }
+    fn begin_window_drag() -> bool {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.BeginWindowDrag) })
+        true
+    }
+    fn set_traffic_lights(x: f32, y: f32) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| { s.calls.push(.SetTrafficLights { x, y }) })
+    }
+    fn confirm_close(name: str) -> CloseChoice {
+        std.sync.Shared.with_mutex<Script, CloseChoice>(state, |mut s: Script| -> CloseChoice {
+            s.calls.push(.ConfirmClose { name: name.clone() })
+            pop_front(mut s.choices) ?? CloseChoice.Cancel
+        })
+    }
+    fn alert(level: AlertLevel, title: str, body: str) {
+        std.sync.Shared.with_mutex<Script, ()>(state, |mut s: Script| {
+            s.calls.push(.Alert { level, title: title.clone(), body: body.clone() })
+        })
+    }
+    fn confirm(title: str, body: str) -> bool {
+        std.sync.Shared.with_mutex<Script, bool>(state, |mut s: Script| -> bool {
+            s.calls.push(.Confirm { title: title.clone(), body: body.clone() })
+            pop_front(mut s.confirms) ?? false
+        })
+    }
+    fn fetch_start(url: str, user_agent: str) -> bool {
+        std.sync.Shared.with_mutex<Script, bool>(state, |mut s: Script| -> bool {
+            s.calls.push(.FetchStart { url: url.clone(), user_agent: user_agent.clone() })
+            if s.fetching || !url.starts_with("https://") { return false }
+            s.fetching = true
+            true
+        })
+    }
+    fn fetch_poll() -> Option<FetchResult> {
+        std.sync.Shared.with_mutex<Script, Option<FetchResult>>(state, |mut s: Script| -> Option<FetchResult> {
+            if !s.fetching || s.fetches.is_empty() { return .None }
+            s.fetching = false
+            pop_front(mut s.fetches)
+        })
+    }
+}

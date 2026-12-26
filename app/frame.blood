@@ -1,0 +1,51 @@
+/// Where everything is, worked out before drawing so that input and drawing agree.
+namespace draft
+
+pub const LINE_H: f32 = 22.0
+pub const TITLEBAR_H: f32 = 41.0
+pub const TABBAR_H: f32 = 33.0
+pub const BANNER_H: f32 = 41.0
+pub const FOOTER_H: f32 = 24.0
+pub const MENU_ITEM_H: f32 = 22.0
+pub const MENU_LABEL_H: f32 = 18.0
+/// The settings menu with its margins: 12 items and 3 labels, 4 points apart, padding and border.
+pub const MENU_H: f32 = 4.0 + 18.0 + 12.0 * MENU_ITEM_H + 3.0 * MENU_LABEL_H + 14.0 * 4.0 + 8.0
+/// From the window's edge to the text area: outer padding, border and inner padding.
+pub const EDITOR_INSET: f32 = 17.0
+pub const CONTEXT_W: f32 = 160.0
+pub const CONTEXT_H: f32 = 170.0
+
+/// One wrapped row on screen; `y` is from the top of the text area. `number` is 0 on the
+/// second and later rows of a line.
+@derive(Copy)
+pub struct RowView { y: f32, start: u64, end: u64, number: u64 }
+
+/// One frame's geometry. All but `view` is relative to the text area `view`, which is in window
+/// points.
+pub struct Frame {
+    view: draft.layout.Rect = draft.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    gutter: f32 = 0.0
+    max: f32 = 0.0
+    rows: Vec<RowView> = []
+    selected: Vec<draft.layout.Rect> = []
+    /// Underlines of text an input method is still composing.
+    composing: Vec<draft.layout.Rect> = []
+    caret: Option<draft.layout.Rect> = .None
+    bar: Option<draft.layout.Scrollbar> = .None
+}
+
+/// The text area of a window `w` by `h` points.
+pub fn editor_rect(w: f32, h: f32, menu_open: bool, banner: bool) -> draft.layout.Rect {
+    let top = TITLEBAR_H + (if menu_open { MENU_H } else { 0.0 }) + TABBAR_H + (if banner { BANNER_H } else { 0.0 })
+    draft.layout.Rect {
+        x: EDITOR_INSET
+        y: top + EDITOR_INSET
+        w: std.num.max(w - 2.0 * EDITOR_INSET, 0.0)
+        h: std.num.max(h - top - FOOTER_H - 2.0 * EDITOR_INSET, 0.0)
+    }
+}
+
+/// How many whole tabs fit in a strip `strip_w` wide, at least one.
+pub fn tabs_that_fit(tab_w: f32, strip_w: f32) -> u64 {
+    std.num.max(((strip_w + 4.0) / (tab_w + 4.0)).floor().to_u64(), 1u64)
+}

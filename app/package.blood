@@ -1,0 +1,17 @@
+/// Draft: a minimal macOS text editor.
+Package {
+    name: "draft"
+    entry: "draft.main"
+    caps: [.Env, .Fs, .Stdio]
+    // `Surface.Live` stands on `ui.WindowHost`; the package has no C of its own.
+    ffi: Ffi { symbols: ["blood_ui_*"] }
+    deps: [
+        Dep { name: "draft.core" }
+        Dep { name: "draft.layout" }
+        Dep { name: "draft.native", allow_ffi: true }
+        Dep { name: "draft.store", caps: [.Env, .Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+}
