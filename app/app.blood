@@ -1,0 +1,651 @@
+/// The app's state and everything that changes it. Messages are queued while the window routes
+/// input and handled between turns, where blocking on a dialog is safe.
+namespace draft
+
+priv const SESSION_DELAY_NS: u64 = 250_000_000u64
+priv const AUTOSAVE_DELAY_NS: u64 = 2_000_000_000u64
+
+@derive(Eq)
+pub enum Msg {
+    /// Keyboard, pointer or input method event on the text area.
+    Editor { event: ui.InputEvent }
+    /// A row of the settings menu, or the tab bar's "+".
+    Menu { command: draft.native.Command }
+    /// A row of the right-click menu.
+    Context { command: draft.native.Command }
+    SwitchTab { index: u64 }
+    CloseTab { index: u64 }
+    ScrollTabs { by: i64 }
+    ToggleMenu
+    CloseContext
+    TitlebarPress { clicks: u32 }
+    DownloadUpdate
+    DismissUpdate
+    /// The close button.
+    CloseWindow
+    Autoscroll
+    SaveSession
+    Autosave
+    /// The window opened, or its size or focus changed.
+    WindowChanged
+}
+
+pub struct Tab {
+    doc: draft.core.Document
+    scroll_y: f32 = 0.0
+    /// Edited since the last autosave was due.
+    unsaved_edit: bool = false
+    /// Kept per tab so that switching back does not wrap the text again.
+    layout: draft.layout.Layout = draft.layout.Layout.new()
+}
+
+pub struct App {
+    tabs: Vec<Tab> = []
+    active: u64 = 0
+    dark: bool = false
+    prefs: draft.store.ViewSettings
+    status: str = ""
+    detail: Option<str> = .None
+
+    frame: Frame = Frame {}
+    win_w: f32 = 900.0
+    win_h: f32 = 650.0
+    now_ns: u64 = 0
+    /// When to save the session and the edited files, if anything is waiting.
+    session_at: Option<u64> = .None
+    autosave_at: Option<u64> = .None
+
+    /// Where a selecting drag last was, relative to the text area.
+    drag: Option<ui.Size> = .None
+    autoscrolling: bool = false
+    /// How far below its top the scrollbar thumb was grabbed.
+    grab: Option<f32> = .None
+    /// The next refresh scrolls the caret into view.
+    reveal: bool = false
+    text_cursor: bool = false
+
+    menu_open: bool = false
+    context_at: Option<draft.layout.Rect> = .None
+    first_tab: u64 = 0
+    /// The window size and tab count the strip was last fitted to.
+    strip_w: f32 = 0.0
+    strip_n: u64 = 0
+
+    update: Option<draft.store.UpdateInfo> = .None
+    dismissed: Option<str> = .None
+    checking: bool = false
+    /// Someone asked for the running check, so its outcome is shown.
+    check_asked: bool = false
+
+    window_open: bool = true
+    menus_ready: bool = false
+    /// Whether the close button shows the unsaved dot.
+    edited_dot: bool = false
+    focus_editor: bool = true
+    /// The window handle of the last turn; 0 while there is no window.
+    host: u64 = 0
+    quit: bool = false
+    /// What `Native.set_quit_ready` was last told.
+    quit_ready: bool = false
+    queue: Vec<Msg> = []
+}
+
+bundle Files = { std.sys.Fs, std.sys.Env }
+bundle Desk = { draft.native.Native, ui.desktop.Host, Surface, draft.layout.Measure }
+
+// Start-up.
+
+/// Restores the last session, else the last file, else starts with one empty note.
+pub fn App.open() -> App needs { Files, Desk } {
+    let app = App {
+        prefs: draft.store.read_view_settings()
+        dark: draft.store.read_theme_dark()
+        dismissed: draft.store.read_dismissed_version()
+    }
+    let trouble = app.restore_session()
+    if app.tabs.is_empty() {
+        if draft.store.read_last_path() is .Some(path) {
+            if draft.store.path_exists(path) { app.load(path) }
+        }
+    }
+    if app.tabs.is_empty() { app.tabs.push(Tab { doc: draft.core.Document.new() }) }
+    if move trouble is .Some(text) { app.say(text) }
+    if draft.store.UPDATES_ENABLED { app.check_for_updates(false) }
+    app
+}
+
+/// Loads the saved tabs. Returns what to tell the user when some could not be read.
+priv fn App.restore_session(mut app: App) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(session) = draft.store.read_session() else { return .None }
+    let failures: Vec<draft.store.ReopenFailure> = []
+    // The tab after the active one, or the last, stands in when the active one can't be read.
+    let active: Option<u64> = .None
+    let index: u64 = 0
+    let wanted = session.active_tab
+    for tab in session.tabs {
+        let text: Option<str> = .None
+        if tab.content is .Some(content) {
+            text = .Some(content.clone())
+        } else if tab.path is .Some(path) {
+            match draft.store.load_document(path) {
+                .Ok(loaded) => { text = .Some(move loaded) }
+                .Err(error) => failures.push(draft.store.ReopenFailure { path: path.clone(), error: move error })
+            }
+        } else {
+            text = .Some("")
+        }
+        if move text is .Some(body) {
+            if index >= wanted && active is .None { active = .Some(app.tabs.len()) }
+            app.tabs.push(Tab { doc: draft.core.Document.from_text(move body, tab.path.clone(), tab.dirty) })
+        }
+        index += 1
+    }
+    app.active = active ?? std.num.max(app.tabs.len(), 1u64) - 1u64
+    if failures.is_empty() { .None } else { .Some(draft.store.session_error_status(failures)) }
+}
+
+// Labels.
+
+/// The path of the tab's file, or "" for an untitled note.
+pub fn Tab.file(t: Tab) -> str { if t.doc.path() is .Some(p) { p.clone() } else { "" } }
+
+priv fn Tab.saved_path(t: Tab) -> Option<view str> {
+    match t.doc.path() { .Some(p) => .Some(p), .None => .None }
+}
+
+pub fn Tab.name(t: Tab) -> str {
+    let path = t.file()
+    if path.is_empty() { return "Untitled" }
+    draft.store.file_name(path).clone()
+}
+
+pub fn Tab.title(t: Tab) -> str { if t.doc.is_dirty() { "${t.name()}*" } else { t.name() } }
+
+pub fn App.has_tab(app: App) -> bool { app.active < app.tabs.len() }
+
+pub fn App.title(app: App) -> str { if app.has_tab() { app.tabs[app.active].title() } else { "Untitled" } }
+
+pub fn App.is_dirty(app: App) -> bool { app.has_tab() && app.tabs[app.active].doc.is_dirty() }
+
+priv fn App.say(mut app: App, status: str) {
+    app.status = status.clone()
+    app.detail = .None
+}
+
+priv fn App.say_more(mut app: App, status: str, detail: str) {
+    app.status = status.clone()
+    app.detail = .Some(detail.clone())
+}
+
+// Session and autosave.
+
+/// Saves which tabs are open, with the text of those that no file holds.
+priv fn App.save_session(mut app: App) needs { std.sys.Fs, std.sys.Env } {
+    app.session_at = .None
+    let tabs: Vec<draft.store.SessionTabView> = []
+    for i in 0..app.tabs.len() {
+        let dirty = app.tabs[i].doc.is_dirty()
+        let keep = dirty || app.tabs[i].doc.path() is .None
+        tabs.push(draft.store.SessionTabView {
+            path: app.tabs[i].saved_path()
+            content: if keep { .Some(app.tabs[i].doc.text()) } else { .None }
+            dirty
+        })
+    }
+    if (try draft.store.write_session(app.active, tabs)) is .Err(e) {
+        app.say_more("Could not save the session", "$e")
+    }
+}
+
+/// Schedules the saves that follow an edit of the active tab.
+fn App.edited(mut app: App) {
+    app.session_at = .Some(app.now_ns + SESSION_DELAY_NS)
+    app.schedule_autosave()
+}
+
+priv fn App.schedule_autosave(mut app: App) {
+    if !app.prefs.autosave_edits || !app.has_tab() { return }
+    if app.tabs[app.active].file().is_empty() || !app.is_dirty() { return }
+    app.tabs[app.active].unsaved_edit = true
+    app.autosave_at = .Some(app.now_ns + AUTOSAVE_DELAY_NS)
+}
+
+priv fn App.autosave(mut app: App) needs { std.sys.Fs, std.sys.Env } {
+    app.autosave_at = .None
+    let saved = false
+    let waiting = false
+    for i in 0..app.tabs.len() {
+        if !app.tabs[i].unsaved_edit { continue }
+        // A composition is not final yet; try again later.
+        if app.tabs[i].doc.marked() is .Some(_) { waiting = true; continue }
+        app.tabs[i].unsaved_edit = false
+        if !app.tabs[i].doc.is_dirty() { continue }
+        let path = app.tabs[i].file()
+        let name = draft.store.file_name(path)
+        match draft.store.save_document(path, app.tabs[i].doc.text()) {
+            .Ok(_) => {
+                app.tabs[i].doc.mark_saved()
+                app.say_more("Autosaved $name", path)
+                draft.store.write_last_path(path)
+                saved = true
+            }
+            .Err(e) => app.say_more("Failed to autosave $name: $e", path)
+        }
+    }
+    if waiting { app.autosave_at = .Some(app.now_ns + AUTOSAVE_DELAY_NS) }
+    if saved { app.save_session() }
+}
+
+// Tabs.
+
+/// Shows tab `index` and drops whatever the pointer was doing in the old one.
+priv fn App.activate(mut app: App, index: u64) {
+    app.active = index
+    app.drag = .None
+    app.autoscrolling = false
+    app.grab = .None
+    app.fit_strip(true)
+}
+
+/// Keeps `first_tab` within range, and with `show` also puts the active tab in view.
+priv fn App.fit_strip(mut app: App, show: bool) {
+    let (_, fit) = app.tab_strip()
+    app.first_tab = std.num.min(app.first_tab, std.num.max(app.tabs.len(), fit) - fit)
+    if !show || !app.has_tab() { return }
+    if app.active < app.first_tab { app.first_tab = app.active }
+    if app.active >= app.first_tab + fit { app.first_tab = app.active + 1 - fit }
+}
+
+/// Follows a change of window size or tab count; wheel scrolling of the strip is left alone.
+fn App.follow_strip(mut app: App) {
+    let changed = app.strip_w != app.win_w || app.strip_n != app.tabs.len()
+    app.strip_w = app.win_w
+    app.strip_n = app.tabs.len()
+    app.fit_strip(changed)
+}
+
+/// Starts every tab's layout afresh.
+pub fn App.reset_layouts(mut app: App) {
+    for t in mut app.tabs { t.layout = draft.layout.Layout.new() }
+}
+
+/// The width of a tab and how many whole ones fit.
+pub fn App.tab_strip(app: App) -> (f32, u64) {
+    let (tab_w, strip_w) = draft.layout.tab_widths(app.tabs.len(), app.win_w)
+    (tab_w, tabs_that_fit(tab_w, strip_w))
+}
+
+/// Accepts the active tab's composition as shown and makes the input method drop it.
+fn App.end_composition(mut app: App) needs { Surface } {
+    if app.has_tab() && app.tabs[app.active].doc.unmark() { Surface.end_composition() }
+}
+
+/// Ends any composition and drag in the active tab before leaving it.
+priv fn App.settle(mut app: App) needs { Surface } {
+    if !app.has_tab() { return }
+    app.end_composition()
+    app.tabs[app.active].doc.end_drag()
+}
+
+priv fn App.switch_tab(mut app: App, index: u64) needs { Files, Surface } {
+    if index == app.active || index >= app.tabs.len() { return }
+    app.settle()
+    app.activate(index)
+    app.save_session()
+}
+
+priv fn App.new_tab(mut app: App) needs { Files, Surface } {
+    app.settle()
+    app.tabs.push(Tab { doc: draft.core.Document.new() })
+    app.activate(app.tabs.len() - 1)
+    app.say("New untitled note")
+    app.save_session()
+}
+
+priv fn App.drop_tab(mut app: App, index: u64) needs { std.sys.Fs, std.sys.Env } {
+    if index >= app.tabs.len() { return }
+    let _ = app.tabs.try_remove(index)
+    let next = if index <= app.active && app.active > 0 { app.active - 1 } else { app.active }
+    app.activate(next)
+    app.say("Closed tab")
+    app.save_session()
+}
+
+/// Closes a tab, first asking about unsaved changes.
+priv fn App.close_tab(mut app: App, index: u64) needs { Files, Desk } {
+    if index >= app.tabs.len() { return }
+    if index == app.active { app.settle() }
+    if app.tabs[index].doc.is_dirty() {
+        let name = app.tabs[index].name()
+        match draft.native.Native.confirm_close(name) {
+            .Discard => {}
+            .Cancel => { app.say("Close tab cancelled"); return }
+            .Save => if !app.save_tab(index) {
+                app.say_more("Tab left open", "Save did not complete")
+                return
+            }
+        }
+    }
+    app.drop_tab(index)
+}
+
+// Files.
+
+priv fn App.pick_and_open(mut app: App) needs { Files, Desk } {
+    let picked: Option<Vec<str>> = .None
+    let trouble = ""
+    try { picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {})? } catch { e => { trouble = "$e" } }
+    if !trouble.is_empty() { app.say_more("Could not show the open panel", trouble) }
+    if move picked is .Some(paths) { for p in paths { app.load(p) } }
+}
+
+/// Opens the file in the active tab if that is an untouched empty note, else in a new one.
+priv fn App.load(mut app: App, path: str) needs { Files, Surface } {
+    let name = draft.store.file_name(path)
+    match draft.store.load_document(path) {
+        .Err(e) => app.say_more("Failed to open $name: $e", path)
+        .Ok(text) => {
+            app.settle()
+            let doc = draft.core.Document.from_text(move text, .Some(path.clone()), false)
+            if app.has_tab() && app.is_blank() {
+                app.tabs[app.active] = Tab { doc: move doc }
+                app.activate(app.active)
+            } else {
+                app.tabs.push(Tab { doc: move doc })
+                app.activate(app.tabs.len() - 1)
+            }
+            draft.store.write_last_path(path)
+            app.say_more("Opened $name", path)
+            app.save_session()
+        }
+    }
+}
+
+priv fn App.is_blank(app: App) -> bool {
+    let d = app.tabs[app.active].doc
+    d.text().is_empty() && d.path() is .None && !d.is_dirty()
+}
+
+/// Saves a tab to its file, or asks for one. Returns whether it was saved.
+priv fn App.save_tab(mut app: App, index: u64) -> bool needs { Files, Desk } {
+    if index >= app.tabs.len() { return false }
+    let path = app.tabs[index].file()
+    if path.is_empty() { app.save_tab_as(index) } else { app.write_tab(index, path) }
+}
+
+priv fn App.save_tab_as(mut app: App, index: u64) -> bool needs { Files, Desk } {
+    if index >= app.tabs.len() { return false }
+    let name = if app.tabs[index].file().is_empty() { "Untitled.txt" } else { app.tabs[index].name() }
+    let picked: Option<str> = .None
+    let trouble = ""
+    try {
+        picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(move name) })?
+    } catch { e => { trouble = "$e" } }
+    if !trouble.is_empty() {
+        app.say_more("Could not show the save panel", trouble)
+        return false
+    }
+    let .Some(chosen) = picked else { app.say("Save cancelled"); return false }
+    let path = draft.store.with_default_extension(chosen)
+    // The panel asked about replacing `chosen`, not the name with the extension added to it.
+    if path != chosen && draft.store.path_exists(path) {
+        let file = draft.store.file_name(path)
+        if !draft.native.Native.confirm("Replace $file?", "A file named $file already exists there.") {
+            app.say("Save cancelled")
+            return false
+        }
+    }
+    app.write_tab(index, path)
+}
+
+priv fn App.write_tab(mut app: App, index: u64, path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let name = draft.store.file_name(path)
+    match draft.store.save_document(path, app.tabs[index].doc.text()) {
+        .Ok(_) => {
+            app.tabs[index].doc.set_path(.Some(path.clone()))
+            app.tabs[index].doc.mark_saved()
+            app.tabs[index].unsaved_edit = false
+            app.say_more("Saved $name", path)
+            draft.store.write_last_path(path)
+            app.save_session()
+            true
+        }
+        .Err(e) => {
+            app.say_more("Failed to save $name: $e", path)
+            false
+        }
+    }
+}
+
+// Updates.
+
+priv fn App.check_for_updates(mut app: App, asked: bool) needs { draft.native.Native } {
+    if !draft.store.UPDATES_ENABLED {
+        if asked {
+            app.say_more("Updates are not enabled for this build", "Build with DRAFT_ENABLE_UPDATES=1 to enable update checks")
+            draft.native.Native.alert(.Info, "Updates Not Enabled",
+                "This build was not configured to check for updates. Build with DRAFT_ENABLE_UPDATES=1 to enable update checks.")
+        }
+        return
+    }
+    if app.checking {
+        if asked { app.say("Already checking for updates") }
+        return
+    }
+    app.check_asked = asked
+    if asked { app.say("Checking for updates...") }
+    app.checking = draft.native.Native.fetch_start(
+        draft.store.releases_url(draft.store.UPDATE_REPO), "Draft/${draft.store.VERSION}")
+    if !app.checking { app.check_failed("Could not start the request") }
+}
+
+priv fn App.check_failed(mut app: App, why: str) needs { draft.native.Native } {
+    if !app.check_asked { return }
+    app.say_more("Could not check for updates", why)
+    draft.native.Native.alert(.Error, "Update Check Failed", why)
+}
+
+/// Handles the reply to an update check.
+pub fn App.checked(mut app: App, move reply: draft.native.FetchResult) needs { draft.native.Native, ui.desktop.Host } {
+    app.checking = false
+    let found: Result<Option<draft.store.UpdateInfo>, str> = match move reply {
+        .Failed { message } => .Err(move message)
+        .Response { status, body } => if status >= 200u16 && status < 300u16 {
+            draft.store.pick_update(body, draft.store.VERSION, draft.store.BUILD_SHA)
+        } else { .Err("The server answered with status $status") }
+    }
+    match move found {
+        .Err(e) => app.check_failed(e)
+        .Ok(.None) => if app.check_asked {
+            app.say_more("Draft is up to date", "Current version ${draft.store.VERSION}")
+            draft.native.Native.alert(.Info, "Draft Is Up to Date", "Draft ${draft.store.VERSION} is already the latest version.")
+        }
+        .Ok(.Some(update)) => {
+            let dismissed = if app.dismissed is .Some(v) { v == update.version } else { false }
+            if dismissed && !app.check_asked { return }
+            let version = update.version.clone()
+            app.dismissed = .None
+            app.update = .Some(move update)
+            app.say_more("Draft $version is available", "Use Download Update to open the release")
+            if app.check_asked && draft.native.Native.confirm("Update Available",
+                "Current version: ${draft.store.VERSION}\nLatest version: $version\n\nDownload and open the release page now?") {
+                app.download_update()
+            }
+        }
+    }
+}
+
+priv fn App.download_update(mut app: App) needs { ui.desktop.Host } {
+    let (version, url) = if app.update is .Some(u) { (u.version.clone(), u.url.clone()) } else { return }
+    let trouble = ""
+    try { ui.desktop.open_url(url)? } catch { e => { trouble = "$e" } }
+    if trouble.is_empty() { app.say_more("Opened Draft $version release", url) } else { app.say_more("Could not open update URL", trouble) }
+}
+
+priv fn App.dismiss_update(mut app: App) needs { std.sys.Fs, std.sys.Env } {
+    let version = if app.update is .Some(u) { u.version.clone() } else { return }
+    app.update = .None
+    app.dismissed = .Some(version.clone())
+    if (try draft.store.write_dismissed_version(version)) is .Err(e) {
+        app.say_more("Could not save update preference", "$e")
+    } else {
+        app.say("Dismissed Draft $version update")
+    }
+}
+
+// Commands.
+
+/// Runs a command from the menu bar, a shortcut or one of the window's own menus.
+pub fn App.run(mut app: App, command: draft.native.Command) needs { Files, Desk } {
+    if !app.window_open {
+        // With no window there is nothing for the other commands to act on.
+        match command {
+            .Quit => app.quit = true
+            .NewFile | .Reopen => app.reopen()
+            _ => {}
+        }
+        return
+    }
+    match command {
+        .NewFile | .NewTab => app.new_tab()
+        .CloseTab => app.close_tab(app.active)
+        .CloseWindow => app.close_window()
+        .OpenFile => app.pick_and_open()
+        .SaveFile => { let _ = app.save_tab(app.active) }
+        .SaveFileAs => { let _ = app.save_tab_as(app.active) }
+        .NextTab => if app.tabs.len() > 1 { app.switch_tab((app.active + 1) % app.tabs.len()) }
+        .PreviousTab => if app.tabs.len() > 1 { app.switch_tab((app.active + app.tabs.len() - 1) % app.tabs.len()) }
+        .SwitchTab { index } => app.switch_tab(index)
+        .ToggleLineNumbers => {
+            app.prefs.show_line_numbers = !app.prefs.show_line_numbers
+            draft.store.write_view_settings(app.prefs)
+        }
+        .ToggleFooterLineNumber => {
+            app.prefs.show_footer_line_number = !app.prefs.show_footer_line_number
+            draft.store.write_view_settings(app.prefs)
+        }
+        .ToggleAutosave => {
+            app.prefs.autosave_edits = !app.prefs.autosave_edits
+            draft.store.write_view_settings(app.prefs)
+            app.say(if app.prefs.autosave_edits { "Autosave edits enabled" } else { "Autosave edits disabled" })
+            if app.prefs.autosave_edits { app.schedule_autosave() } else { app.autosave_at = .None }
+        }
+        .ToggleTheme => {
+            app.dark = !app.dark
+            draft.store.write_theme(app.dark)
+        }
+        .CheckForUpdates => app.check_for_updates(true)
+        .Undo | .Redo | .Cut | .Copy | .Paste | .SelectAll => app.edit(command)
+        .Quit => app.quit = true
+        .Reopen => {}
+    }
+}
+
+fn App.edit(mut app: App, command: draft.native.Command) needs { Surface } {
+    if !app.has_tab() { return }
+    if command is .Undo | .Redo | .Cut | .Paste { app.end_composition() }
+    let i = app.active
+    let changed = match command {
+        .Undo => app.tabs[i].doc.undo()
+        .Redo => app.tabs[i].doc.redo()
+        .Cut => {
+            let text = app.tabs[i].doc.cut()
+            if !text.is_empty() { Surface.write_clipboard(text) }
+            !text.is_empty()
+        }
+        .Copy => {
+            let text = app.tabs[i].doc.selected_text()
+            if !text.is_empty() { Surface.write_clipboard(text) }
+            return
+        }
+        .Paste => if Surface.read_clipboard() is .Some(text) { app.tabs[i].doc.insert(text) } else { false }
+        .SelectAll => { let _ = app.tabs[i].doc.select_all(); return }
+        _ => false
+    }
+    app.reveal = true
+    if changed { app.edited() }
+}
+
+/// Closing the window keeps the app and its tabs.
+priv fn App.close_window(mut app: App) needs { Files, Surface } {
+    app.settle()
+    app.save_session()
+    app.menu_open = false
+    app.context_at = .None
+    app.window_open = false
+}
+
+priv fn App.reopen(mut app: App) {
+    if app.window_open { return }
+    app.window_open = true
+    app.focus_editor = true
+    if app.tabs.is_empty() { app.tabs.push(Tab { doc: draft.core.Document.new() }) }
+}
+
+/// Opens a file from Finder or the Dock, with a window if there is none.
+pub fn App.open_path(mut app: App, path: str) needs { Files, Surface } {
+    app.window_open = true
+    app.focus_editor = true
+    app.load(path)
+}
+
+/// Shows the editing menu for a right click at window point `(x, y)`.
+pub fn App.right_click(mut app: App, x: f32, y: f32) {
+    let v = app.frame.view
+    if !app.has_tab() || !v.contains(x, y) { return }
+    let (mx, my) = draft.layout.menu_position(x, y, CONTEXT_W, CONTEXT_H, app.win_w, app.win_h)
+    app.menu_open = false
+    app.context_at = .Some(draft.layout.Rect { x: mx, y: my, w: CONTEXT_W, h: CONTEXT_H })
+    app.focus_editor = true
+}
+
+/// Saves what is waiting to be saved, before quitting.
+pub fn App.finish(mut app: App) needs { Files, Surface } {
+    app.settle()
+    app.save_session()
+}
+
+// Messages.
+
+pub fn App.handle(mut app: App, move msg: Msg) needs { Files, Desk } {
+    if msg is .Editor { .. } {} else if msg is .Autoscroll | .SaveSession | .Autosave | .WindowChanged {} else {
+        // Buttons take the keyboard focus when pressed; typing goes on in the text.
+        app.focus_editor = true
+        app.context_at = .None
+    }
+    match move msg {
+        .Editor { event } => app.editor_event(event)
+        .Menu { command } => {
+            if !(command is .ToggleLineNumbers | .ToggleFooterLineNumber | .ToggleAutosave) { app.menu_open = false }
+            app.run(command)
+        }
+        .Context { command } => app.run(command)
+        .SwitchTab { index } => app.switch_tab(index)
+        .CloseTab { index } => app.close_tab(index)
+        .ScrollTabs { by } => {
+            let (_, fit) = app.tab_strip()
+            let last = app.tabs.len().to_i64() - fit.to_i64()
+            app.first_tab = std.num.clamp(app.first_tab.to_i64() + by, 0, std.num.max(last, 0)).to_u64()
+        }
+        .ToggleMenu => app.menu_open = !app.menu_open
+        .CloseContext => {}
+        .TitlebarPress { clicks } => if clicks == 1u32 {
+            let _ = draft.native.Native.begin_window_drag()
+        } else if clicks == 2u32 { draft.native.Native.titlebar_double_click() }
+        .DownloadUpdate => app.download_update()
+        .DismissUpdate => app.dismiss_update()
+        .CloseWindow => app.close_window()
+        .Autoscroll => if app.autoscrolling { app.drag_selection() }
+        .SaveSession => if app.session_at is .Some(_) { app.save_session() }
+        .Autosave => if app.autosave_at is .Some(_) { app.autosave() }
+        .WindowChanged => app.follow_strip()
+    }
+}
+
+/// Tells the shell whether a quit may go ahead at once: nothing is waiting to be saved or handled.
+pub fn App.sync_quit_ready(mut app: App) needs { draft.native.Native } {
+    let ready = app.session_at is .None && app.queue.is_empty()
+    if ready == app.quit_ready { return }
+    app.quit_ready = ready
+    draft.native.Native.set_quit_ready(ready)
+}

@@ -28,8 +28,7 @@ What actually happened.
 | Field | Value |
 |---|---|
 | macOS version | e.g. macOS 15.3 |
-| Draft version | e.g. 0.1.0 |
-| Rust version (`rustc --version`) | e.g. rustc 1.87.0 |
+| Draft version | e.g. 0.2.0 |
 
 ## Screenshots / recordings
 

@@ -1,0 +1,113 @@
+namespace draft.native_tests
+
+test "command codes map one to one" {
+    let seen: Vec<draft.native.Command> = []
+    for code in 0u32..200u32 {
+        if draft.native.decode_command(code) is .Some(c) {
+            assert !seen.contains(c)
+            seen.push(c)
+        }
+    }
+    assert seen.len() == 31
+    assert draft.native.decode_command(0u32) is .None
+    assert draft.native.decode_command(1u32) == .Some(.NewFile)
+    assert draft.native.decode_command(22u32) == .Some(.Reopen)
+    assert draft.native.decode_command(100u32) == .Some(.SwitchTab { index: 0 })
+    assert draft.native.decode_command(108u32) == .Some(.SwitchTab { index: 8 })
+    assert draft.native.decode_command(109u32) is .None
+}
+
+test "scripted queues are first in, first out" {
+    provide { draft.native.Native.Test } {
+        assert draft.native.Native.next_command() is .None
+        draft.native.NativeCtrl.push_command(.NewTab)
+        draft.native.NativeCtrl.push_command(.SwitchTab { index: 3 })
+        assert draft.native.Native.next_command() == .Some(.NewTab)
+        assert draft.native.Native.next_command() == .Some(.SwitchTab { index: 3 })
+        assert draft.native.Native.next_command() is .None
+
+        draft.native.NativeCtrl.push_open_path("/tmp/日本 👩‍👩‍👧.md")
+        draft.native.NativeCtrl.push_open_path("/tmp/b.txt")
+        assert draft.native.Native.next_open_path() == .Some("/tmp/日本 👩‍👩‍👧.md")
+        assert draft.native.Native.next_open_path() == .Some("/tmp/b.txt")
+        assert draft.native.Native.next_open_path() is .None
+
+        draft.native.NativeCtrl.push_right_click(draft.native.Point { x: 4.0, y: 50.5 })
+        assert draft.native.Native.next_right_click() == .Some(draft.native.Point { x: 4.0, y: 50.5 })
+        assert draft.native.Native.next_right_click() is .None
+    }
+}
+
+test "scripted dialogs answer from the script, then safely" {
+    provide { draft.native.Native.Test } {
+        draft.native.NativeCtrl.push_close_choice(.Save)
+        draft.native.NativeCtrl.push_close_choice(.Discard)
+        assert draft.native.Native.confirm_close("a.txt") is .Save
+        assert draft.native.Native.confirm_close("b.txt") is .Discard
+        assert draft.native.Native.confirm_close("c.txt") is .Cancel
+        draft.native.NativeCtrl.push_confirm(true)
+        assert draft.native.Native.confirm("Update", "Open?")
+        assert !draft.native.Native.confirm("Update", "Open?")
+    }
+}
+
+test "scripted calls are recorded in order" {
+    provide { draft.native.Native.Test } {
+        draft.native.Native.bootstrap()
+        assert draft.native.Native.install_menus()
+        draft.native.Native.set_traffic_lights(12.0, 13.0)
+        draft.native.Native.set_document_edited(true)
+        draft.native.Native.set_quit_ready(true)
+        draft.native.Native.titlebar_double_click()
+        assert draft.native.Native.begin_window_drag()
+        draft.native.Native.alert(.Error, "Update Check Failed", "offline")
+        let want: Vec<draft.native.Call> = [
+            .Bootstrap,
+            .InstallMenus,
+            .SetTrafficLights { x: 12.0, y: 13.0 },
+            .SetDocumentEdited { edited: true },
+            .SetQuitReady { ready: true },
+            .TitlebarDoubleClick,
+            .BeginWindowDrag,
+            .Alert { level: .Error, title: "Update Check Failed", body: "offline" },
+        ]
+        assert draft.native.NativeCtrl.calls() == want
+        draft.native.NativeCtrl.clear_calls()
+        assert draft.native.NativeCtrl.calls().is_empty()
+    }
+}
+
+test "scripted fetch allows one request at a time" {
+    provide { draft.native.Native.Test } {
+        assert !draft.native.Native.fetch_start("http://example.com", "Draft")
+        assert draft.native.Native.fetch_start("https://example.com", "Draft")
+        assert !draft.native.Native.fetch_start("https://example.com", "Draft")
+        assert draft.native.Native.fetch_poll() is .None
+        draft.native.NativeCtrl.push_fetch(.Response { status: 200u16, body: [91u8, 93u8] })
+        assert draft.native.Native.fetch_poll() == .Some(.Response { status: 200u16, body: [91u8, 93u8] })
+        assert draft.native.Native.fetch_poll() is .None
+
+        draft.native.NativeCtrl.push_fetch(.Failed { message: "offline" })
+        assert draft.native.Native.fetch_poll() is .None
+        assert draft.native.Native.fetch_start("https://example.com", "Draft")
+        assert draft.native.Native.fetch_poll() == .Some(.Failed { message: "offline" })
+    }
+}
+
+test "live queues start empty and bad fetches are refused" {
+    provide { draft.native.Shim, draft.native.Native.Live } {
+        assert draft.native.Native.next_command() is .None
+        assert draft.native.Native.next_open_path() is .None
+        assert draft.native.Native.next_right_click() is .None
+        assert draft.native.Native.fetch_poll() is .None
+        assert !draft.native.Native.begin_window_drag()
+        assert !draft.native.Native.install_menus()
+        draft.native.Native.set_quit_ready(true)
+        draft.native.Native.set_quit_ready(false)
+        assert !draft.native.Native.fetch_start("", "Draft")
+        assert !draft.native.Native.fetch_start("http://example.com", "Draft")
+        assert !draft.native.Native.fetch_start("file:///etc/hosts", "Draft")
+        assert !draft.native.Native.fetch_start("https://", "Draft")
+        assert !draft.native.Native.fetch_start("https://example.com", "Draft\r\nX-Injected: 1")
+    }
+}

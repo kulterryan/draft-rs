@@ -1,0 +1,86 @@
+/// Reading, writing and naming documents.
+namespace draft.store
+
+/// A document that could not be reopened, and why.
+pub struct ReopenFailure {
+    pub path: str,
+    pub error: str,
+}
+
+/// The text at `path`, or a short reason it can't be read.
+pub fn load_document(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(kind.message()),
+        std.Malformed { .. } => .Err("stream did not contain valid UTF-8"),
+    }
+}
+
+/// Overwrites `path` in place, keeping its symlink, inode and permissions. When the write fails
+/// part way, for instance on a full disk, the old contents are written back, or a file the save
+/// created is removed.
+pub fn save_document(path: str, text: str) -> Result<(), str> needs { std.sys.Fs } {
+    let existed = path_exists(path)
+    let old: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    try {
+        write_in_place(path, text)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if old is .Some(bytes) {
+                let _ = try write_in_place(path, bytes)
+            } else if !existed {
+                let _ = try std.sys.Fs.remove(path)
+            }
+            .Err(kind.message())
+        },
+    }
+}
+
+/// Whether something exists at `path`, following symlinks. A failed lookup is `false`.
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// The start and end of the last name in `path`, skipping trailing `/` and `/.` as Rust's
+/// `Path::file_name` does. `.None` for a root, `.`, `..` or an empty path.
+priv fn name_span(path: str) -> Option<(u64, u64)> {
+    let end = path.len()
+    loop {
+        while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+        let start = end
+        while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+        let name = path[start..end]
+        if name.is_empty() || name == ".." { return .None }
+        if name != "." { return .Some((start, end)) }
+        end = start
+    }
+}
+
+/// The last name in `path`, or all of `path` when it has none.
+pub fn file_name(path: str) -> str {
+    if name_span(path) is .Some(span) { path[span.0..span.1].clone() } else { path.clone() }
+}
+
+/// `path` with `.txt` added when its name has no extension. `.hidden` has none; `name.` has an
+/// empty one, which counts.
+pub fn with_default_extension(path: str) -> str {
+    let .Some(span) = name_span(path) else { return path.clone() }
+    let dot = path[span.0..span.1].rfind(".") ?? 0
+    if dot > 0 { path.clone() } else { "${path[0..span.1]}.txt" }
+}
+
+/// The status line for tabs that could not be reopened; empty when there are none.
+pub fn session_error_status(failures: [ReopenFailure]) -> str {
+    if failures.is_empty() { return "" }
+    let name = file_name(failures[0].path)
+    if failures.len() == 1 {
+        "Failed to reopen $name: ${failures[0].error}"
+    } else {
+        "Could not reopen ${failures.len()} saved tabs; first: $name: ${failures[0].error}"
+    }
+}

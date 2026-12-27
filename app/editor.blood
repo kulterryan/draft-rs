@@ -1,0 +1,227 @@
+/// Input on the text area, and the geometry drawn from it.
+namespace draft
+
+/// Selects up to the drag's last position, scrolling while it is above or below the view.
+fn App.drag_selection(mut app: App) needs { draft.layout.Measure } {
+    let .Some(at) = app.drag else { app.autoscrolling = false; return }
+    if !app.has_tab() { return }
+    let f = app.frame.view
+    let i = app.active
+    let scroll = app.tabs[i].scroll_y
+    if draft.layout.autoscroll(at.h, f.h, scroll, LINE_H, app.frame.max) is .Some(to) { scroll = to }
+    app.tabs[i].scroll_y = scroll
+    let off = app.offset_at(at.w, at.h)
+    let _ = app.tabs[i].doc.drag_to(off)
+    app.autoscrolling = draft.layout.autoscroll(at.h, f.h, scroll, LINE_H, app.frame.max) is .Some(_)
+}
+
+/// The text offset at a point relative to the text area.
+priv fn App.offset_at(app: App, x: f32, y: f32) -> u64 needs { draft.layout.Measure } {
+    let i = app.active
+    let vy = draft.layout.clamp_y(y, app.frame.view.h)
+    app.tabs[i].layout.offset_for_point(
+        app.tabs[i].doc.text(), std.num.max(x - app.frame.gutter, 0.0), vy, app.tabs[i].scroll_y, LINE_H)
+}
+
+fn App.editor_event(mut app: App, e: ui.InputEvent) needs { Surface, draft.layout.Measure } {
+    if !app.has_tab() { return }
+    let i = app.active
+    match e.kind {
+        .Down { button, clicks } => {
+            if button != ui.Button.Left { return }
+            if app.context_at is .Some(_) { app.context_at = .None }
+            if app.frame.bar is .Some(bar) {
+                if bar.track.contains(e.x, e.y) {
+                    if bar.thumb.contains(e.x, e.y) { app.grab = .Some(e.y - bar.thumb.y) } else {
+                        app.tabs[i].scroll_y = draft.layout.page_scroll(
+                            app.tabs[i].scroll_y, e.y < bar.thumb.y, app.frame.view.h, LINE_H, app.frame.max)
+                    }
+                    return
+                }
+            }
+            app.end_composition()
+            let off = app.offset_at(e.x, e.y)
+            let _ = app.tabs[i].doc.click(off, clicks, e.mods.shift)
+            app.drag = .Some(ui.Size { w: e.x, h: e.y })
+            app.reveal = true
+        }
+        .Move => {
+            let over_bar = e.x > app.frame.view.w - draft.layout.SCROLLBAR_RESERVED && app.frame.bar is .Some(_)
+            app.show_text_cursor(!over_bar)
+            if app.grab is .Some(grab) {
+                if app.frame.bar is .Some(bar) {
+                    if draft.layout.scroll_for_thumb(bar, e.y, grab, app.frame.max) is .Some(to) { app.tabs[i].scroll_y = to }
+                }
+            } else if app.drag is .Some(_) {
+                app.drag = .Some(ui.Size { w: e.x, h: e.y })
+                app.drag_selection()
+            }
+        }
+        .Up { .. } | .Cancel => {
+            app.tabs[i].doc.end_drag()
+            app.drag = .None
+            app.autoscrolling = false
+            app.grab = .None
+        }
+        .Leave => app.show_text_cursor(false)
+        .Wheel { dy, .. } => {
+            app.tabs[i].scroll_y = draft.layout.clamp_scroll(app.tabs[i].scroll_y + dy, app.frame.max)
+        }
+        .Key { key, .. } => app.key(key, e.mods)
+        .Text { text } => app.type_text(text)
+        .Composing { text, caret } => {
+            app.reveal = true
+            if app.tabs[i].doc.compose(text, caret) { app.edited() }
+        }
+        _ => {}
+    }
+}
+
+priv fn App.show_text_cursor(mut app: App, text: bool) needs { Surface } {
+    if app.text_cursor == text { return }
+    app.text_cursor = text
+    Surface.set_text_cursor(text)
+}
+
+fn App.type_text(mut app: App, text: str) {
+    app.reveal = true
+    if app.tabs[app.active].doc.insert(text) { app.edited() }
+}
+
+/// The edit command a Cmd shortcut key stands for, if the editor answers it.
+/// `ui` lowers the key under Cmd and leaves Shift applied, so Cmd+Shift+Z is `z` with Shift.
+pub fn shortcut_command(ch: u32, mods: ui.Mods) -> Option<draft.native.Command> {
+    if !mods.cmd || mods.ctrl || mods.opt { return .None }
+    if mods.shift {
+        if ch == 122u32 || ch == 90u32 { .Some(.Redo) } else { .None }
+    } else {
+        match ch {
+            122u32 | 90u32 => .Some(.Undo)
+            121u32 | 89u32 => .Some(.Redo)
+            120u32 | 88u32 => .Some(.Cut)
+            99u32 | 67u32 => .Some(.Copy)
+            118u32 | 86u32 => .Some(.Paste)
+            97u32 | 65u32 => .Some(.SelectAll)
+            _ => .None
+        }
+    }
+}
+
+/// Whether the editor answers this key itself; the rest are left to the window.
+pub fn wants_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.ctrl || mods.opt { return false }
+    match key {
+        .Left | .Right | .Up | .Down | .Home | .End | .PageUp | .PageDown => true
+        .Enter | .Tab | .Space | .Backspace | .Delete => !mods.cmd
+        .Escape => true
+        // Blood routes Edit menu actions to the focused view as Cmd key events.
+        .Char { ch } => shortcut_command(ch, mods) is .Some(_)
+        _ => false
+    }
+}
+
+priv fn App.key(mut app: App, key: ui.KeyIn, mods: ui.Mods) needs { Surface } {
+    let i = app.active
+    let far = mods.cmd
+    let sel = mods.shift
+    let page = std.num.max((app.frame.view.h / LINE_H).floor().to_i64(), 1)
+    app.reveal = true
+    let changed = match key {
+        .Left => { let _ = if far { app.tabs[i].doc.home(sel) } else { app.tabs[i].doc.left(sel) }; false }
+        .Right => { let _ = if far { app.tabs[i].doc.end(sel) } else { app.tabs[i].doc.right(sel) }; false }
+        .Up => { let _ = if far { app.tabs[i].doc.doc_start(sel) } else { app.tabs[i].doc.vertical(-1, sel) }; false }
+        .Down => { let _ = if far { app.tabs[i].doc.doc_end(sel) } else { app.tabs[i].doc.vertical(1, sel) }; false }
+        .Home => { let _ = app.tabs[i].doc.home(sel); false }
+        .End => { let _ = app.tabs[i].doc.end(sel); false }
+        .PageUp => { let _ = app.tabs[i].doc.vertical(-page, sel); false }
+        .PageDown => { let _ = app.tabs[i].doc.vertical(page, sel); false }
+        .Enter => app.tabs[i].doc.insert("\n")
+        .Tab => app.tabs[i].doc.insert("\t")
+        .Space => app.tabs[i].doc.insert(" ")
+        .Backspace => app.tabs[i].doc.backspace()
+        .Delete => app.tabs[i].doc.delete_forward()
+        .Char { ch } => {
+            if shortcut_command(ch, mods) is .Some(command) {
+                app.edit(command)
+                return
+            }
+            false
+        }
+        .Escape => {
+            app.reveal = false
+            app.context_at = .None
+            app.menu_open = false
+            false
+        }
+        _ => false
+    }
+    if changed { app.edited() }
+}
+
+/// Lays out the active tab and works out the frame to draw. Cheap when little changed.
+pub fn App.refresh(mut app: App) needs { Surface, draft.layout.Measure } {
+    app.follow_strip()
+    let view = editor_rect(app.win_w, app.win_h, app.menu_open, app.update is .Some(_))
+    let f = Frame { view }
+    if !app.has_tab() {
+        app.frame = move f
+        Surface.set_caret(.None)
+        return
+    }
+    let i = app.active
+    let lines = app.tabs[i].doc.buffer().line_count()
+    f.gutter = draft.layout.gutter_width(lines, app.prefs.show_line_numbers)
+    let wrap = draft.layout.wrap_width(view.w, f.gutter)
+    app.tabs[i].layout.sync(
+        app.tabs[i].doc.text(), app.tabs[i].doc.buffer().line_starts(), app.tabs[i].doc.rev(), wrap)
+    let lay = app.tabs[i].layout
+    let count = lay.row_count()
+    f.max = draft.layout.max_scroll(count, LINE_H, view.h)
+    let cursor = app.tabs[i].doc.cursor()
+    let cursor_row = lay.row_for_offset(cursor)
+    let scroll = draft.layout.clamp_scroll(app.tabs[i].scroll_y, f.max)
+    if app.reveal { scroll = draft.layout.reveal_row(scroll, cursor_row, LINE_H, view.h, f.max) }
+    app.reveal = false
+    app.tabs[i].scroll_y = scroll
+
+    let doc = app.tabs[i].doc
+    let text = doc.text()
+    let sel = doc.selection()
+    let marked = doc.marked()
+    let (first, end) = draft.layout.visible_rows(scroll, view.h, LINE_H, count)
+    for r in first..end {
+        let row = lay.row(r)
+        let y = r.to_f32() * LINE_H - scroll
+        // A line that starts above the view keeps its number in sight, on its first visible row.
+        let numbered = lay.is_line_start_row(r) || r == first
+        f.rows.push(RowView { y, start: row.start, end: row.end, number: if numbered { row.line + 1 } else { 0u64 } })
+        let line_end = doc.buffer().line_end(row.line)
+        if !sel.is_empty() && marked is .None {
+            if lay.selection_span(text, r, sel.start, sel.end, line_end) is .Some(span) {
+                f.selected.push(draft.layout.Rect { x: f.gutter + span.0, y, w: span.1 - span.0, h: LINE_H })
+            }
+        }
+        if marked is .Some(m) {
+            let from = std.num.max(m.start, row.start)
+            let to = std.num.min(m.end, row.end)
+            if from < to {
+                let x0 = lay.x_for_offset(text, r, from)
+                let x1 = lay.x_for_offset(text, r, to)
+                f.composing.push(draft.layout.Rect { x: f.gutter + x0, y: y + LINE_H - 3.0, w: x1 - x0, h: 1.0 })
+            }
+        }
+        if r == cursor_row {
+            let x = std.num.min(lay.x_for_offset(text, r, cursor), wrap)
+            f.caret = .Some(draft.layout.Rect { x: f.gutter + x, y, w: 2.0, h: LINE_H })
+        }
+    }
+    f.bar = draft.layout.scrollbar(view.w, view.h, scroll, f.max)
+    // With the caret out of view, input methods still get a place at the view's nearest edge.
+    let at = if f.caret is .Some(c) { c } else {
+        let x = std.num.min(lay.x_for_offset(text, cursor_row, cursor), wrap)
+        let y = std.num.clamp(cursor_row.to_f32() * LINE_H - scroll, 0.0, std.num.max(view.h - LINE_H, 0.0))
+        draft.layout.Rect { x: f.gutter + x, y, w: 2.0, h: LINE_H }
+    }
+    Surface.set_caret(.Some(ui.Rect.new(view.x + at.x, view.y + at.y, at.w, at.h)))
+    app.frame = move f
+}

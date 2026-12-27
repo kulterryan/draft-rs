@@ -1,0 +1,145 @@
+/// The open tabs, saved between runs.
+namespace draft.store
+
+priv const SESSION_FILE: str = "notes-session"
+priv const LEGACY_SESSION_FILE: str = ".better-notes-session"
+priv const SESSION_VERSION: str = "session-version=1"
+priv const SESSION_DRAFT_DIR: str = "notes-session-drafts"
+
+/// A saved tab. `content` is its draft text; without it, load the text from `path`.
+@derive(Eq, Show)
+pub struct SessionTab {
+    pub path: Option<str>,
+    pub content: Option<str>,
+    pub dirty: bool,
+}
+
+/// The saved tabs. There is at least one, and `active_tab` is a valid index.
+@derive(Eq, Show)
+pub struct Session {
+    pub active_tab: u64,
+    pub tabs: Vec<SessionTab>,
+}
+
+/// A tab to save, borrowing its text. Pass `content` for an untitled or dirty tab only.
+@derive(Copy)
+pub struct SessionTabView {
+    pub path: Option<view str>,
+    pub content: Option<view str>,
+    pub dirty: bool,
+}
+
+/// The saved session, in the current or the older plain list-of-paths format.
+pub fn read_session() -> Option<Session> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(content) = read_config(SESSION_FILE, LEGACY_SESSION_FILE) else { return .None }
+    let at = 0u64
+    let first = next_line(content, mut at) ?? ""
+    let session = if first == SESSION_VERSION { read_manifest(content, at) } else { read_legacy_session(content) }
+    if session.tabs.is_empty() { return .None }
+    session.active_tab = std.num.min(session.active_tab, session.tabs.len() - 1)
+    .Some(move session)
+}
+
+/// Saves the session. Each draft goes to a file named for its tab and text, written before the
+/// list of tabs, so a crash in between leaves the old list with its own drafts. Drafts the new
+/// list no longer names are deleted last.
+pub fn write_session(active: u64, tabs: [SessionTabView]) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let out = "$SESSION_VERSION\nactive=$active\n"
+    let keep: Vec<str> = []
+    for i in 0..tabs.len() {
+        out.push("tab\n")
+        if tabs[i].path is .Some(path) {
+            out.push("path=")
+            out.push(std.enc.hex_str(path))
+            out.push("\n")
+        }
+        out.push(if tabs[i].dirty { "dirty=1\n" } else { "dirty=0\n" })
+        if tabs[i].content is .Some(content) {
+            let leaf = "tab-$i-${text_hash(content)}.txt"
+            let name = "$SESSION_DRAFT_DIR/$leaf"
+            write_config(name, content)?
+            keep.push(move leaf)
+            out.push("draft=")
+            out.push(std.enc.hex_str(name))
+            out.push("\n")
+        }
+        out.push("end\n")
+    }
+    write_config(SESSION_FILE, out)?
+    remove_other_drafts(keep)
+}
+
+priv fn text_hash(text: str) -> u64 {
+    let h = std.hash.Xxh64.new(0)
+    h.update(std.bytes.of_str(text))
+    h.finish()
+}
+
+/// Deletes the files in the draft directory that are not in `keep`. Best effort.
+priv fn remove_other_drafts(keep: Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = config_file(SESSION_DRAFT_DIR) else { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => { return } }
+    for entry in entries {
+        if !keep.contains(entry.name) { let _ = try std.sys.Fs.remove(std.path.join(dir, entry.name)) }
+    }
+}
+
+priv fn read_manifest(content: str, start: u64) -> Session needs { std.sys.Fs, std.sys.Env } {
+    let session = Session { active_tab: 0, tabs: [] }
+    let at = start
+    while next_line(content, mut at) is .Some(line) {
+        if after_prefix(line, "active=") is .Some(value) {
+            session.active_tab = parse_index(value)
+        } else if line == "tab" {
+            session.tabs.push(read_tab(content, mut at))
+        }
+    }
+    session
+}
+
+/// Reads one tab from `at`, moving it past the tab's `end`.
+priv fn read_tab(content: str, mut at: u64) -> SessionTab needs { std.sys.Fs, std.sys.Env } {
+    let path: Option<str> = .None
+    let draft: Option<str> = .None
+    let dirty = false
+    while next_line(content, mut at) is .Some(line) {
+        if line == "end" { break }
+        if after_prefix(line, "path=") is .Some(value) {
+            path = decode_field(value)
+        } else if after_prefix(line, "dirty=") is .Some(value) {
+            dirty = value == "1" || is_word(value, "true")
+        } else if after_prefix(line, "draft=") is .Some(value) {
+            draft = decode_field(value)
+        }
+    }
+    let text: Option<str> = if draft is .Some(name) { read_config_only(name) } else { .None }
+    SessionTab { path: move path, content: move text, dirty }
+}
+
+/// One path per line, after an optional `active=` line.
+priv fn read_legacy_session(content: str) -> Session {
+    let session = Session { active_tab: 0, tabs: [] }
+    let at = 0u64
+    let first = true
+    while next_line(content, mut at) is .Some(line) {
+        let is_first = first
+        first = false
+        if is_first && line.starts_with("active=") {
+            session.active_tab = parse_index(line[7..line.len()])
+        } else if !line.is_empty() {
+            session.tabs.push(SessionTab { path: .Some(line.to_owned()), content: .None, dirty: false })
+        }
+    }
+    session
+}
+
+/// The text in hex `value`, or `.None` when it isn't hex or UTF-8.
+priv fn decode_field(value: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    try {
+        let _ = bytes.push_hex_decoded(value)?
+        .Some(std.text.from_utf8_slice(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}

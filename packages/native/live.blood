@@ -1,0 +1,126 @@
+/// `Native.Live`: the service over the Objective-C shim in `mac/draft_mac.m`.
+namespace draft.native
+
+/// Raw entry points of `mac/draft_mac.m`. Use `Native`; `main` provides this for `Native.Live`.
+pub extern service Shim {
+    fn bootstrap() = "draft_bootstrap"
+    fn install_menus() -> u32 = "draft_install_menus"
+    fn set_quit_ready(ready: u32) = "draft_set_quit_ready"
+    fn next_command() -> u32 = "draft_next_command"
+    fn open_path_len() -> u64 = "draft_open_path_len"
+    fn take_open_path(mut out: [u8]) -> u64 = "draft_take_open_path"
+    fn next_right_click(mut x: f64, mut y: f64) -> u32 = "draft_next_right_click"
+    fn set_document_edited(edited: u32) = "draft_set_document_edited"
+    fn titlebar_double_click() = "draft_titlebar_double_click"
+    fn begin_window_drag() -> u32 = "draft_begin_window_drag"
+    fn set_traffic_lights(x: f64, y: f64) = "draft_set_traffic_lights"
+    fn confirm_close(name: [u8]) -> u32 = "draft_confirm_close"
+    fn alert(level: u32, title: [u8], body: [u8]) = "draft_alert"
+    fn confirm(title: [u8], body: [u8]) -> u32 = "draft_confirm"
+    fn fetch_start(url: [u8], user_agent: [u8]) -> u32 = "draft_fetch_start"
+    fn fetch_poll(mut status: u32, mut len: u64) -> u32 = "draft_fetch_poll"
+    fn fetch_take(mut out: [u8]) -> u64 = "draft_fetch_take"
+}
+
+priv const SWITCH_TAB_BASE: u32 = 100u32
+
+/// Maps the codes in `mac/draft_mac.m` to commands; `.None` for 0 or an unknown code.
+pub fn decode_command(code: u32) -> Option<Command> {
+    if code >= SWITCH_TAB_BASE && code < SWITCH_TAB_BASE + 9u32 {
+        return .Some(.SwitchTab { index: (code - SWITCH_TAB_BASE).to_u64() })
+    }
+    match code {
+        1 => .Some(.NewFile)
+        2 => .Some(.NewTab)
+        3 => .Some(.CloseTab)
+        4 => .Some(.CloseWindow)
+        5 => .Some(.OpenFile)
+        6 => .Some(.SaveFile)
+        7 => .Some(.SaveFileAs)
+        8 => .Some(.NextTab)
+        9 => .Some(.PreviousTab)
+        10 => .Some(.ToggleLineNumbers)
+        11 => .Some(.ToggleFooterLineNumber)
+        12 => .Some(.ToggleAutosave)
+        13 => .Some(.ToggleTheme)
+        14 => .Some(.CheckForUpdates)
+        15 => .Some(.Undo)
+        16 => .Some(.Redo)
+        17 => .Some(.Cut)
+        18 => .Some(.Copy)
+        19 => .Some(.Paste)
+        20 => .Some(.SelectAll)
+        21 => .Some(.Quit)
+        22 => .Some(.Reopen)
+        _ => .None
+    }
+}
+
+priv fn level_code(level: AlertLevel) -> u32 {
+    match level {
+        .Info => 0u32
+        .Warning => 1u32
+        .Error => 2u32
+    }
+}
+
+pub layer Native.Live: Native needs { Shim } {
+    fn bootstrap() { Shim.bootstrap() }
+
+    fn install_menus() -> bool { Shim.install_menus() != 0u32 }
+
+    fn set_quit_ready(ready: bool) { Shim.set_quit_ready(if ready { 1u32 } else { 0u32 }) }
+
+    fn next_command() -> Option<Command> { decode_command(Shim.next_command()) }
+
+    fn next_open_path() -> Option<str> {
+        let n = Shim.open_path_len()
+        if n == 0u64 { return .None }
+        let raw = std.bytes.Bytes.zeroed(n)
+        if Shim.take_open_path(mut raw.slice_mut(0u64, n)) != n { return .None }
+        .Some(std.text.from_utf8_lossy(raw.view_of()))
+    }
+
+    fn next_right_click() -> Option<Point> {
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        if Shim.next_right_click(mut x, mut y) == 0u32 { return .None }
+        .Some(Point { x: x.to_f32(), y: y.to_f32() })
+    }
+
+    fn set_document_edited(edited: bool) { Shim.set_document_edited(if edited { 1u32 } else { 0u32 }) }
+
+    fn titlebar_double_click() { Shim.titlebar_double_click() }
+
+    fn begin_window_drag() -> bool { Shim.begin_window_drag() != 0u32 }
+
+    fn set_traffic_lights(x: f32, y: f32) { Shim.set_traffic_lights(x.to_f64(), y.to_f64()) }
+
+    fn confirm_close(name: str) -> CloseChoice {
+        match Shim.confirm_close(name) {
+            1 => .Save
+            2 => .Discard
+            _ => .Cancel
+        }
+    }
+
+    fn alert(level: AlertLevel, title: str, body: str) { Shim.alert(level_code(level), title, body) }
+
+    fn confirm(title: str, body: str) -> bool { Shim.confirm(title, body) != 0u32 }
+
+    fn fetch_start(url: str, user_agent: str) -> bool { Shim.fetch_start(url, user_agent) != 0u32 }
+
+    fn fetch_poll() -> Option<FetchResult> {
+        let status: u32 = 0u32
+        let n: u64 = 0u64
+        let state = Shim.fetch_poll(mut status, mut n)
+        if state == 0u32 { return .None }
+        let raw = std.bytes.Bytes.zeroed(n)
+        let _ = Shim.fetch_take(mut raw.slice_mut(0u64, n))
+        if state == 1u32 {
+            .Some(.Response { status: status.to_u16(), body: raw.into_vec() })
+        } else {
+            .Some(.Failed { message: std.text.from_utf8_lossy(raw.view_of()) })
+        }
+    }
+}

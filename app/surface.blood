@@ -1,0 +1,118 @@
+/// What the editor needs from the open window: text measurement, the pasteboard, the caret's
+/// place for input methods, and the pointer's shape.
+namespace draft
+
+/// The slot Menlo is registered in.
+pub const MENLO: u8 = 16u8
+pub const EDITOR_PT: f32 = 15.0
+
+pub service Surface {
+    /// Uses the window with host handle `host` from now on; 0 means no window is open.
+    fn attach(host: u64)
+    fn read_clipboard() -> Option<str>
+    fn write_clipboard(text: str)
+    /// Tells input methods where the caret is, in window points. `.None` when there is none.
+    fn set_caret(at: Option<ui.Rect>)
+    /// Makes the input method drop the text it is composing. The caret is set again on the next
+    /// `set_caret`.
+    fn end_composition()
+    /// Shows the I-beam or the arrow.
+    fn set_text_cursor(text: bool)
+}
+
+pub layer Surface.Live: Surface, draft.layout.Measure needs { ui.WindowHost } {
+    let host: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+
+    fn attach(h: u64) {
+        std.sync.Shared.with_mutex<u64, ()>(host, |mut s: u64| { s = h })
+    }
+    fn read_clipboard() -> Option<str> {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let none: Vec<u8> = []
+        let n = ui.WindowHost.clipboard_read(h, mut none)
+        if n == 0u64 { return .None }
+        let bytes: Vec<u8> = Vec.filled(n, 0u8)
+        let got = ui.WindowHost.clipboard_read(h, mut bytes)
+        if got == 0u64 || got > n { return .None }
+        bytes.truncate(got)
+        try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .None }
+    }
+    fn write_clipboard(text: str) {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let _ = ui.WindowHost.clipboard_write(h, text)
+    }
+    fn set_caret(at: Option<ui.Rect>) {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let c = if at is .Some(r) { ui.ImeCursor.at(r, 0u32, 0u32) } else { ui.ImeCursor.inactive() }
+        let _ = ui.WindowHost.set_ime_cursor(h, [c])
+    }
+    fn end_composition() {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let _ = ui.WindowHost.set_ime_cursor(h, [ui.ImeCursor.inactive()])
+    }
+    fn set_text_cursor(text: bool) {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let shape = if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default }
+        let _ = ui.WindowHost.set_cursor(h, shape.raw())
+    }
+    fn advance() -> f32 {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        let xs: Vec<f32> = [0.0]
+        let n = ui.WindowHost.field_offsets(h, "0", EDITOR_PT, MENLO.to_u64(), [1u64], mut xs)
+        if n == 1u64 { xs[0] } else { 0.0 }
+    }
+    fn offsets(text: str, at: [u64], mut out: [f32]) -> bool {
+        let h = std.sync.Shared.with_mutex<u64, u64>(host, |mut s: u64| -> u64 { s })
+        ui.WindowHost.field_offsets(h, text, EDITOR_PT, MENLO.to_u64(), at, mut out) == at.len()
+    }
+}
+
+/// Offline `Surface`: 9 points a cell and a clipboard of its own.
+pub service SurfaceCtrl {
+    fn set_clipboard(text: str)
+    fn clipboard() -> str
+    /// How many times `end_composition` was called.
+    fn compositions_ended() -> u64
+    /// The caret last given to `set_caret`.
+    fn caret() -> Option<ui.Rect>
+}
+
+priv struct Marks {
+    ended: u64 = 0
+    caret: Option<ui.Rect> = .None
+}
+
+pub layer Surface.Test: Surface, SurfaceCtrl, draft.layout.Measure {
+    let clip: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    let marks: std.sync.Shared<std.sync.Mutex<Marks>> = std.sync.Shared.new_mutex<Marks>(Marks {})
+
+    fn set_clipboard(text: str) {
+        std.sync.Shared.with_mutex<str, ()>(clip, |mut s: str| { s = text.clone() })
+    }
+    fn clipboard() -> str {
+        std.sync.Shared.with_mutex<str, str>(clip, |mut s: str| -> str { s.clone() })
+    }
+    fn attach(_h: u64) {}
+    fn read_clipboard() -> Option<str> {
+        let t = std.sync.Shared.with_mutex<str, str>(clip, |mut s: str| -> str { s.clone() })
+        if t.is_empty() { .None } else { .Some(move t) }
+    }
+    fn write_clipboard(text: str) {
+        std.sync.Shared.with_mutex<str, ()>(clip, |mut s: str| { s = text.clone() })
+    }
+    fn set_caret(at: Option<ui.Rect>) {
+        std.sync.Shared.with_mutex<Marks, ()>(marks, |mut s: Marks| { s.caret = at })
+    }
+    fn end_composition() {
+        std.sync.Shared.with_mutex<Marks, ()>(marks, |mut s: Marks| { s.ended += 1u64 })
+    }
+    fn compositions_ended() -> u64 {
+        std.sync.Shared.with_mutex<Marks, u64>(marks, |mut s: Marks| -> u64 { s.ended })
+    }
+    fn caret() -> Option<ui.Rect> {
+        std.sync.Shared.with_mutex<Marks, Option<ui.Rect>>(marks, |mut s: Marks| -> Option<ui.Rect> { s.caret })
+    }
+    fn set_text_cursor(_text: bool) {}
+    fn advance() -> f32 { 9.0 }
+    fn offsets(_text: str, _at: [u64], mut _out: [f32]) -> bool { false }
+}

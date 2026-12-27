@@ -1,0 +1,147 @@
+namespace draft.core
+
+priv const FAMILY: str = "👨‍👩‍👧"
+
+fn word(s: str, off: u64) -> str {
+    let b = Buffer.from_text(s.clone())
+    let r = b.word_range_at(off)
+    b.slice(r.start, r.end).to_owned()
+}
+
+fn paragraph(s: str, off: u64) -> str {
+    let b = Buffer.from_text(s.clone())
+    let r = b.paragraph_range_at(off)
+    b.slice(r.start, r.end).to_owned()
+}
+
+test "boundaries at the ends" {
+    let e = Buffer.new()
+    assert e.prev_boundary(0) == 0 && e.next_boundary(0) == 0 && e.clamp_to_boundary(7) == 0
+    let b = Buffer.from_text("ab")
+    assert b.prev_boundary(0) == 0
+    assert b.next_boundary(2) == 2
+    assert b.prev_boundary(99) == 1
+    assert b.next_boundary(99) == 2
+}
+
+test "boundaries step over whole clusters" {
+    let s = "e\u{301}${FAMILY}🇫🇷🇩🇪\r\nx"
+    let b = Buffer.from_text(s.clone())
+    let stops: Vec<u64> = [0]
+    while stops[stops.len() - 1] < b.len() { stops.push(b.next_boundary(stops[stops.len() - 1])) }
+    let family = 3 + FAMILY.len()
+    assert stops == [0, 3, family, family + 8, family + 16, family + 18, family + 19]
+    for i in 1..stops.len() { assert b.prev_boundary(stops[i]) == stops[i - 1] }
+}
+
+test "offsets inside a character move to its cluster" {
+    let b = Buffer.from_text("a${FAMILY}b")
+    // Inside a cluster, between scalars or inside one, moves to the cluster's start.
+    assert b.clamp_to_boundary(5) == 1
+    assert b.clamp_to_boundary(6) == 1
+    assert b.prev_boundary(6) == 1
+    let c = Buffer.from_text("aéb")
+    assert c.clamp_to_boundary(2) == 1
+    assert c.prev_boundary(2) == 1
+    assert c.next_boundary(2) == 3
+}
+
+test "a cluster longer than the original's scan window" {
+    let s = "ae"
+    for _ in 0..2000 { s.push("\u{301}") }
+    let b = Buffer.from_text(s.clone())
+    assert b.next_boundary(1) == b.len()
+    assert b.prev_boundary(b.len()) == 1
+}
+
+test "word picks a run of one class" {
+    let s = "foo_1 += été;  x"
+    assert word(s, 0) == "foo_1"
+    assert word(s, 3) == "foo_1"
+    assert word(s, 6) == "+="
+    assert word(s, 10) == "été"
+    assert word(s, 14) == ";"
+}
+
+test "whitespace after text picks the text" {
+    assert word("foo  bar", 3) == "foo"
+    assert word("foo  bar", 4) == "  "
+    assert word("foo  bar", 5) == "bar"
+    assert word("a;b", 1) == ";"
+    assert word(" a", 0) == " "
+}
+
+test "word stays inside its line" {
+    assert word("foo\nbar", 3) == "foo"
+    assert word("foo\nbar", 4) == "bar"
+    assert word("foo\nbar", 99) == "bar"
+    assert word("\n\n", 1) == ""
+    assert word("", 0) == ""
+    assert word("foo\r\n", 3) == "foo"
+    assert word("foo\r\n", 4) == "foo"
+    assert Buffer.from_text("a\n\nb").word_range_at(2) == Range.at(2)
+}
+
+test "word treats other scripts and emoji by class" {
+    assert word("日本語、x", 3) == "日本語"
+    assert word("a👍👍b", 1) == "👍👍"
+}
+
+test "paragraph spans non-blank lines" {
+    let s = "a\nb\n\n \t\nc\nd"
+    assert paragraph(s, 0) == "a\nb\n"
+    assert paragraph(s, 3) == "a\nb\n"
+    assert paragraph(s, 4) == "\n"
+    assert paragraph(s, 5) == " \t\n"
+    assert paragraph(s, 8) == "c\nd"
+    assert paragraph(s, 99) == "c\nd"
+}
+
+test "paragraph at the empty last line" {
+    assert paragraph("a\nb\n", 4) == "a\nb\n"
+    assert paragraph("a\n\n", 3) == ""
+    assert paragraph("", 0) == ""
+    assert paragraph("a\r\n\r\nb", 0) == "a\r\n"
+    // U+3000 is whitespace too.
+    assert paragraph("a\n\u{3000}\nb", 0) == "a\n"
+}
+
+test "word ends include trailing marks and stop before a CRLF" {
+    assert word("cafe\u{301} ok", 1) == "cafe\u{301}"
+    assert word("cafe\u{301} ok", 6) == "cafe\u{301}"
+    assert word("a👨‍👩‍👧b", 1) == "👨‍👩‍👧"
+    assert word("ab\r\ncd", 2) == "ab"
+    assert word("ab\r\ncd", 3) == "ab"
+}
+
+fn on_cluster(s: str, off: u64) -> bool {
+    let at: u64 = 0
+    while at < off { at = std.text.next_grapheme(s, at) }
+    at == off
+}
+
+test "selections stay on cluster boundaries under random movement" {
+    let pieces: Vec<str> = ["a", "é", "e\u{301}", FAMILY, "🇫🇷", "\r\n", "\n", " ", "x y", "\u{200d}", "日本", "\r"]
+    let rng = std.rand.seeded(77)
+    for _ in 0..1500 {
+        let t = ""
+        for _ in 0..rng.below(14) { t.push(pieces[rng.below(pieces.len())]) }
+        let d = Document.from_text(t.clone(), .None, false)
+        for _ in 0..6 {
+            let off = rng.below(t.len() + 2)
+            let op = rng.below(11)
+            if op == 0 { let _ = d.move_to(off) }
+            else if op == 1 { let _ = d.select_to(off) }
+            else if op == 2 { let _ = d.vertical(rng.below(3).to_i64() - 1, rng.below(2) == 0) }
+            else if op == 3 { let _ = d.home(rng.below(2) == 0) }
+            else if op == 4 { let _ = d.end(rng.below(2) == 0) }
+            else if op == 5 { let _ = d.click(off, 2, false) }
+            else if op == 6 { let _ = d.click(off, 3, false) }
+            else if op == 7 { let _ = d.click(off, 2, false); let _ = d.drag_to(rng.below(t.len() + 2)) }
+            else if op == 8 { let _ = d.left(rng.below(2) == 0) }
+            else if op == 9 { let _ = d.right(rng.below(2) == 0) }
+            else { let _ = d.set_selection(Range { start: off, end: off + rng.below(5) }, false) }
+            assert on_cluster(t, d.selection().start) && on_cluster(t, d.selection().end)
+        }
+    }
+}

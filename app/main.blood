@@ -1,0 +1,21 @@
+/// Draft: a small text editor for macOS.
+namespace draft
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost, Surface.Live, draft.native.Shim, draft.native.Native.Live, ui.desktop.Host.Live
+        std.sys.SystemFs, std.sys.SystemEnv
+    } {
+        draft.native.Native.bootstrap()
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.font(MENLO, "Menlo")
+        let app = App.open()
+        while r.next(mut app, declare, { _id, a, mut v => draw(a, mut v) }, { mut a, move m, mut _c => { a.queue.push(move m); a.sync_quit_ready() } }) {
+            turn(mut app, mut r)
+        }
+        app.finish()
+    }
+    0u8
+}

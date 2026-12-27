@@ -1,0 +1,85 @@
+/// The theme, view settings, last opened path and dismissed update.
+namespace draft.store
+
+priv const THEME_FILE: str = "theme"
+priv const LEGACY_THEME_FILE: str = ".better-notes-theme"
+priv const VIEW_SETTINGS_FILE: str = "view-settings"
+priv const LEGACY_VIEW_SETTINGS_FILE: str = ".better-notes-view-settings"
+priv const LAST_PATH_FILE: str = "last-path"
+priv const LEGACY_LAST_PATH_FILE: str = ".better-notes-last"
+priv const DISMISSED_FILE: str = "update-dismissed"
+priv const LEGACY_DISMISSED_FILE: str = ".draft-update-dismissed"
+
+/// What the editor shows, and whether edits save themselves.
+@derive(Copy, Eq, Show)
+pub struct ViewSettings {
+    pub show_line_numbers: bool = false,
+    pub show_footer_line_number: bool = true,
+    pub autosave_edits: bool = false,
+}
+
+/// The saved view settings. Missing or unknown entries keep their defaults.
+pub fn read_view_settings() -> ViewSettings needs { std.sys.Fs, std.sys.Env } {
+    let settings = ViewSettings {}
+    let .Some(content) = read_config(VIEW_SETTINGS_FILE, LEGACY_VIEW_SETTINGS_FILE) else { return settings }
+    let at = 0u64
+    while next_line(content, mut at) is .Some(line) {
+        let eq = line.find("=") ?? line.len()
+        if eq == line.len() { continue }
+        let enabled = is_word(trim_unicode(line[eq + 1..line.len()]), "true")
+        let key = trim_unicode(line[0..eq])
+        if key == "line_numbers" {
+            settings.show_line_numbers = enabled
+        } else if key == "footer_line_number" {
+            settings.show_footer_line_number = enabled
+        } else if key == "autosave_edits" {
+            settings.autosave_edits = enabled
+        }
+    }
+    settings
+}
+
+/// Saves the view settings, ignoring failures.
+pub fn write_view_settings(s: ViewSettings) needs { std.sys.Fs, std.sys.Env } {
+    write_config_quiet(
+        VIEW_SETTINGS_FILE,
+        "line_numbers=${s.show_line_numbers}\nfooter_line_number=${s.show_footer_line_number}\nautosave_edits=${s.autosave_edits}\n",
+    )
+}
+
+/// Whether the dark theme was saved. Light is the default.
+pub fn read_theme_dark() -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(theme) = read_config(THEME_FILE, LEGACY_THEME_FILE) else { return false }
+    is_word(trim_unicode(theme), "dark")
+}
+
+/// Saves the theme, ignoring failures.
+pub fn write_theme(dark: bool) needs { std.sys.Fs, std.sys.Env } {
+    write_config_quiet(THEME_FILE, if dark { "dark" } else { "light" })
+}
+
+/// The document opened or saved last, which may no longer exist.
+pub fn read_last_path() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    read_trimmed(LAST_PATH_FILE, LEGACY_LAST_PATH_FILE)
+}
+
+/// Remembers `path` as the last document, ignoring failures.
+pub fn write_last_path(path: str) needs { std.sys.Fs, std.sys.Env } {
+    write_config_quiet(LAST_PATH_FILE, path)
+}
+
+/// The update version the user dismissed.
+pub fn read_dismissed_version() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    read_trimmed(DISMISSED_FILE, LEGACY_DISMISSED_FILE)
+}
+
+/// Remembers that the user dismissed update `v`.
+pub fn write_dismissed_version(v: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    write_config(DISMISSED_FILE, v)?
+}
+
+priv fn read_trimmed(name: str, legacy_name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(content) = read_config(name, legacy_name) else { return .None }
+    let saved = trim_unicode(content)
+    if saved.is_empty() { .None } else { .Some(saved.to_owned()) }
+}

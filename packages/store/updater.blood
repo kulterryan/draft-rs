@@ -1,0 +1,72 @@
+/// Choosing an update from GitHub's release list. Fetching the list is the app's job.
+namespace draft.store
+
+/// A newer release and the page that offers it.
+@derive(Eq, Show)
+pub struct UpdateInfo {
+    pub version: str,
+    pub url: str,
+}
+
+@derive(std.Json)
+priv struct GitHubRelease {
+    tag_name: str,
+    html_url: str,
+    target_commitish: Option<str>,
+    draft: Option<bool>,
+    prerelease: Option<bool>,
+}
+
+/// The GitHub API address listing the latest releases of `repo` (`owner/name`).
+pub fn releases_url(repo: str) -> str {
+    "https://api.github.com/repos/$repo/releases?per_page=10"
+}
+
+/// The update offered by GitHub's release list `json`, if any. Only the first release that is
+/// neither a draft nor a prerelease counts. A tag that isn't a semantic version is an update
+/// when its commit differs from `build_sha`, unless either is unknown; ids compare ignoring case,
+/// and an abbreviation of 7 or more characters matches the full id. The release page must be on
+/// `https://github.com/`.
+pub fn pick_update(json: [u8], current: str, build_sha: str) -> Result<Option<UpdateInfo>, str> {
+    let releases = try { std.json.decode_bytes<Vec<GitHubRelease>>(json)? } catch {
+        e => { return .Err(e.format()) }
+    }
+    for release in releases {
+        if (release.draft ?? false) || (release.prerelease ?? false) { continue }
+        return pick_release(release, current, build_sha)
+    }
+    .Ok(.None)
+}
+
+priv fn pick_release(release: GitHubRelease, current: str, build_sha: str) -> Result<Option<UpdateInfo>, str> {
+    let current_version = try { semver.Version.parse(current)? } catch { e => { return .Err("$e") } }
+    let version = match parse_tag(release.tag_name) {
+        .Some(latest) => if latest > current_version { latest.to_str() } else { return .Ok(.None) },
+        .None => {
+            let commit = release.target_commitish ?? ""
+            let known = !build_sha.is_empty() && release.target_commitish.is_some()
+            if !known || same_commit(commit, build_sha) { return .Ok(.None) }
+            release.tag_name.clone()
+        },
+    }
+    if !release.html_url.starts_with("https://github.com/") {
+        return .Err("release page is not on github.com: ${release.html_url}")
+    }
+    .Ok(.Some(UpdateInfo { version: move version, url: release.html_url.clone() }))
+}
+
+/// Whether two commit ids name the same commit: equal ignoring case, or one is an abbreviation
+/// of at least 7 characters that starts the other.
+priv fn same_commit(a: str, b: str) -> bool {
+    let x = std.text.ascii_lower_str(a)
+    let y = std.text.ascii_lower_str(b)
+    let short = if x.len() <= y.len() { x.clone() } else { y.clone() }
+    let long = if x.len() <= y.len() { y.clone() } else { x.clone() }
+    short == long || (short.len() >= 7 && long.starts_with(short))
+}
+
+/// The version `tag` names after any leading `v`s, or `.None` when it isn't one.
+priv fn parse_tag(tag: str) -> Option<semver.Version> {
+    let start = tag.skip_bytes(0) { b => b == 'v' }
+    try { .Some(semver.Version.parse(tag[start..tag.len()].clone())?) } catch { semver.Error { .. } => .None }
+}

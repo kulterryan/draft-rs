@@ -14,22 +14,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: rustfmt, clippy
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: "0.0.23"
+        run: |
+          # Must match the toolchain pinned in workspace.blood.
+          grep -q "toolchain: \"$BLOOD_VERSION\"" workspace.blood
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/blood-install.sh" \
+            https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+          # The installer from Blood's v0.0.23 tag, as reviewed; it then checks the toolchain archive against SHA256SUMS.txt.
+          echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  $RUNNER_TEMP/blood-install.sh" | shasum -a 256 -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Fetch packages
+        run: blood pkg fetch
 
-      - name: Check formatting
-        run: cargo fmt --check
+      - name: Check
+        run: blood check
 
-      - name: Check (all targets)
-        run: cargo check --locked --all-targets
-
-      - name: Clippy (all targets, all features)
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Lint
+        run: blood lint
 
       - name: Test
-        run: cargo test --locked
+        run: blood test
+
+      - name: Bundle
+        run: scripts/bundle.sh

@@ -1,0 +1,6 @@
+/// Settings, session and document files, and update-release parsing.
+Package {
+    name: "draft.store"
+    caps: [.Env, .Fs]
+    deps: [Dep { name: "semver", source: .Blood }]
+}

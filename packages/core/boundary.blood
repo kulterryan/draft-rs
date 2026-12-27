@@ -1,0 +1,110 @@
+namespace draft.core
+
+@derive(Copy, Eq)
+priv enum CharClass { Word, Whitespace, Punctuation }
+
+priv fn char_class(c: std.text.Char) -> CharClass {
+    if std.text.is_alphanumeric(c) || c == 95 { .Word }
+    else if std.text.is_whitespace(c) { .Whitespace }
+    else { .Punctuation }
+}
+
+/// The class of the character that starts at `at`.
+priv fn class_at(s: str, at: u64) -> CharClass { char_class(std.text.decode_char(s, at).c) }
+
+/// `off` moved up to the next char boundary, at most the text's length.
+priv fn ceil_char_boundary(b: Buffer, off: u64) -> u64 {
+    let lo = b.floor_char_boundary(off)
+    if lo >= off || lo == b.len() { lo } else { lo + std.text.decode_char(b.text(), lo).len }
+}
+
+/// The start of the grapheme cluster before `off`, or 0.
+pub fn Buffer.prev_boundary(b: Buffer, off: u64) -> u64 {
+    let at = ceil_char_boundary(b, off)
+    if at == 0 { 0 } else { std.text.prev_grapheme(b.text(), at) }
+}
+
+/// The end of the grapheme cluster that starts at `off`, or the text's end.
+pub fn Buffer.next_boundary(b: Buffer, off: u64) -> u64 {
+    let at = b.floor_char_boundary(off)
+    if at >= b.len() { b.len() } else { std.text.next_grapheme(b.text(), at) }
+}
+
+/// `off` limited to the text and moved down to the start of its grapheme cluster. A `\r\n` is one
+/// cluster, so a line's end is never between its `\r` and `\n`.
+pub fn Buffer.clamp_to_boundary(b: Buffer, off: u64) -> u64 { b.cluster_floor(off) }
+
+/// The start of the grapheme cluster holding `off`, or `off` when it starts one.
+pub fn Buffer.cluster_floor(b: Buffer, off: u64) -> u64 {
+    if off >= b.len() { return b.len() }
+    let before = b.prev_boundary(off)
+    if b.next_boundary(before) <= off { off } else { before }
+}
+
+/// The end of the grapheme cluster holding `off`, or `off` when a cluster ends there.
+pub fn Buffer.cluster_ceil(b: Buffer, off: u64) -> u64 {
+    let at = b.cluster_floor(off)
+    if at == off || at >= b.len() { at } else { b.next_boundary(at) }
+}
+
+/// The run of same-class grapheme clusters (word, whitespace or punctuation) a double click at
+/// `off` picks, within one line. A cluster has the class of its first character. Whitespace right
+/// after a word or punctuation picks what precedes it.
+pub fn Buffer.word_range_at(b: Buffer, off: u64) -> Range {
+    let at = b.clamp_to_boundary(off)
+    let whole = b.line_range(b.byte_to_line(at))
+    let line = Range { start: whole.start, end: b.cluster_floor(whole.end) }
+    if line.is_empty() { return Range.at(at) }
+    let s = b.text()
+
+    let pick = if at <= line.start {
+        line.start
+    } else {
+        let before = b.prev_boundary(at)
+        let take_before = at >= line.end
+            || (class_at(s, at) == CharClass.Whitespace && class_at(s, before) != CharClass.Whitespace)
+        if take_before { before } else { at }
+    }
+    let class = class_at(s, pick)
+
+    let start = pick
+    while start > line.start {
+        let before = b.prev_boundary(start)
+        if class_at(s, before) != class { break }
+        start = before
+    }
+    let end = b.next_boundary(pick)
+    while end < line.end && class_at(s, end) == class {
+        end = b.next_boundary(end)
+    }
+    Range { start, end: std.num.min(end, line.end) }
+}
+
+/// Whether line `i` holds only Unicode whitespace.
+priv fn is_blank_line(b: Buffer, i: u64) -> bool {
+    let s = b.text()
+    let end = b.line_end(i)
+    let at = b.line_start(i)
+    while at < end {
+        if class_at(s, at) != CharClass.Whitespace { return false }
+        at = at + std.text.decode_char(s, at).len
+    }
+    true
+}
+
+/// The block of non-blank lines a triple click at `off` picks, with its last `\n`. A blank line
+/// is its own paragraph, except the empty last line right after text, which picks that text.
+pub fn Buffer.paragraph_range_at(b: Buffer, off: u64) -> Range {
+    let at = b.clamp_to_boundary(off)
+    let line = b.byte_to_line(at)
+    if line > 0 && b.line_start(line) == b.len() && !is_blank_line(b, line - 1) {
+        line = line - 1
+    }
+    let first = line
+    let last = line
+    if !is_blank_line(b, line) {
+        while first > 0 && !is_blank_line(b, first - 1) { first = first - 1 }
+        while last + 1 < b.line_count() && !is_blank_line(b, last + 1) { last = last + 1 }
+    }
+    Range { start: b.line_start(first), end: b.line_end_including_newline(last) }
+}

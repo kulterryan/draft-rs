@@ -1,0 +1,448 @@
+namespace draft.layout
+
+/// One visual row: the bytes `start..end` of the document, on logical line `line` (0-based).
+/// `end` excludes the line break (`\n` or `\r\n`). On a wrapped line it equals the next row's
+/// `start`, so spaces that hang past the edge belong to the row they follow.
+@derive(Copy, Eq, Show)
+pub struct Row { pub line: u64, pub start: u64, pub end: u64 }
+
+/// The wrapped rows of a whole document. There is always at least one row.
+pub struct Layout {
+    priv rows: Vec<Row>,
+    /// The text `rows` describes, kept to find out exactly what an edit changed.
+    priv seen: Vec<u8>,
+    priv rev: u64,
+    priv wrap_w: f32,
+    priv synced: bool,
+    priv memo: Memo,
+}
+
+/// What is remembered between wraps so that a new width does not measure the text again. It never
+/// changes what is laid out, only whether the host is asked.
+priv struct Memo {
+    /// Per logical line, 4 bytes: an upper bound on the width of the whole line, which then fits
+    /// any wrap width that is at least that. The width as measured when the line has been measured
+    /// in one piece; otherwise a bound worked out from the text (`width_bound`), or infinity when
+    /// there is none. NaN while not yet known. Kept in step with the lines by `patch`.
+    widths: Vec<f32>,
+    /// The cell width `widths` and `glyphs` were made with.
+    cell: f32,
+    /// The widest step of one tab, twice what a lone tab measures; NaN before the first probe,
+    /// infinity when the host gives no usable answer.
+    tab: f32,
+    /// The measured width of single characters (indexed by code point below 0x10000), allocated
+    /// when first needed: 256 KB.
+    glyphs: Vec<f32>,
+}
+
+/// Buffers reused from row to row while wrapping.
+priv struct Scratch { at: Vec<u64>, xs: Vec<f32> }
+
+/// Wrapping limits: the width in points and in cells.
+@derive(Copy)
+priv struct Limits { width: f32, cell: f32, cols: u64 }
+
+/// An empty document.
+pub fn Layout.new() -> Layout {
+    Layout {
+        rows: [Row { line: 0, start: 0, end: 0 }], seen: [], rev: 0, wrap_w: 0.0, synced: false
+        memo: Memo { widths: [], cell: 0.0, tab: NAN, glyphs: [] }
+    }
+}
+
+/// Brings the rows up to date with `text`. `line_starts` holds the byte offset of every logical
+/// line. Does nothing when `rev` and `wrap_w` are those of the last call; when only `rev`
+/// differs, only the lines whose bytes changed are wrapped again.
+pub fn Layout.sync(mut l: Layout, text: str, line_starts: [u64], rev: u64, wrap_w: f32) needs { Measure } {
+    if l.synced && l.rev == rev && l.wrap_w == wrap_w { return }
+    let bytes: [u8] = text
+    let cell = cell_width()
+    let width = if wrap_w > 1.0 { wrap_w } else { 1.0 }
+    let cols = std.num.clamp(((width + EPS) / cell).floor(), 1.0, 1000000000.0).to_u64()
+    let lim = Limits { width, cell, cols }
+    if l.memo.cell != cell { l.memo = Memo { widths: [], cell, tab: NAN, glyphs: [] } }
+    let rewrapped = l.synced && l.wrap_w == wrap_w && l.patch(text, line_starts, lim)
+    if !rewrapped {
+        // The text may have changed along with the width, in which case nothing is known about it.
+        let n = line_starts.len()
+        let same = l.synced && l.seen.len() == bytes.len() && l.memo.widths.len() == n
+            && std.bytes.common_prefix_len(l.seen, bytes) == bytes.len()
+        if !same { l.memo.widths = Vec.filled(n, NAN) }
+        l.rows.clear()
+        wrap_lines(mut l.rows, text, line_starts, 0, line_starts.len(), lim, mut l.memo)
+        if l.rows.is_empty() { l.rows.push(Row { line: 0, start: 0, end: 0 }) }
+        l.seen.resize_u8(bytes.len(), 0u8)
+        l.seen.copy_from_slice(0, bytes, 0, bytes.len())
+    }
+    l.rev = rev
+    l.wrap_w = wrap_w
+    l.synced = true
+}
+
+/// Re-wraps only the lines that differ from `seen`. False if the old rows cannot be reused.
+priv fn Layout.patch(mut l: Layout, text: str, line_starts: [u64], lim: Limits) -> bool needs { Measure } {
+    let new_b: [u8] = text
+    let old_len = l.seen.len()
+    let new_len = new_b.len()
+    let pre = std.bytes.common_prefix_len(l.seen, new_b)
+    if pre == old_len && pre == new_len { return true }
+    let suf = common_suffix_len(l.seen, new_b, std.num.min(old_len, new_len) - pre)
+    // The rows of a line depend only on the bytes of that line and its line break. Lines that end
+    // inside the common prefix are therefore unchanged, and so are those whose preceding `\n` is
+    // inside the common suffix (hence the strict comparison).
+    let first = line_starts.partition_point { s => s <= pre }
+    if first == 0 { return false }
+    let first = first - 1
+    let tail = line_starts.partition_point { s => s <= new_len - suf }
+    let tail_n = line_starts.len() - tail
+    let old_lines = l.rows[l.rows.len() - 1].line + 1
+    if old_lines < first + 1 + tail_n { return false }
+    let old_tail = old_lines - tail_n
+    if l.memo.widths.len() != old_lines || tail < first || first > old_tail { return false }
+    let from = l.rows.view_of().partition_point { r => r.line < first }
+    let to = l.rows.view_of().partition_point { r => r.line < old_tail }
+
+    // The lines `first..tail` are new and nothing is known about them.
+    replace_widths(mut l.memo.widths, first, old_tail, tail - first)
+    let fresh: Vec<Row> = []
+    wrap_lines(mut fresh, text, line_starts, first, tail, lim, mut l.memo)
+    replace_rows(mut l.rows, from, to, fresh)
+    if new_len != old_len || tail != old_tail {
+        for i in from + fresh.len()..l.rows.len() {
+            let r = l.rows[i]
+            l.rows[i] = Row {
+                line: r.line + tail - old_tail
+                start: r.start + new_len - old_len
+                end: r.end + new_len - old_len
+            }
+        }
+    }
+    replace_bytes(mut l.seen, pre, old_len - suf, new_b[pre..new_len - suf])
+    true
+}
+
+/// How many trailing bytes `a` and `b` share, at most `limit`.
+priv fn common_suffix_len(a: [u8], b: [u8], limit: u64) -> u64 {
+    let n: u64 = 0
+    while n + 16 <= limit {
+        let x = std.simd.u8x16.load(a, a.len() - n - 16)
+        let y = std.simd.u8x16.load(b, b.len() - n - 16)
+        if std.simd.boolx16.bitmask(x == y) != 0xFFFFu32 { break }
+        n += 16
+    }
+    while n < limit && a[a.len() - n - 1] == b[b.len() - n - 1] { n += 1 }
+    n
+}
+
+/// Replaces `rows[from..to]` with `with`, moving the tail once.
+priv fn replace_rows(mut rows: Vec<Row>, from: u64, to: u64, with: Vec<Row>) {
+    let old = rows.len()
+    let tail = old - to
+    for _ in to - from..std.num.max(with.len(), to - from) { rows.push(Row { line: 0, start: 0, end: 0 }) }
+    rows.copy_within(from + with.len(), to, tail)
+    for i in 0..with.len() { rows[from + i] = with[i] }
+    rows.truncate(from + with.len() + tail)
+}
+
+/// Replaces `w[from..to]` with `n` unknown widths, moving the tail once.
+priv fn replace_widths(mut w: Vec<f32>, from: u64, to: u64, n: u64) {
+    let tail = w.len() - to
+    let end = from + n
+    for _ in w.len()..end + tail { w.push(NAN) }
+    w.copy_within(end, to, tail)
+    for i in from..end { w[i] = NAN }
+    w.truncate(end + tail)
+}
+
+/// Replaces `v[from..to]` with `with`, moving the tail once.
+priv fn replace_bytes(mut v: Vec<u8>, from: u64, to: u64, with: [u8]) {
+    let tail = v.len() - to
+    let end = from + with.len()
+    if end > to { v.resize_u8(end + tail, 0u8) }
+    v.copy_within(end, to, tail)
+    v.copy_from_slice(from, with, 0, with.len())
+    v.truncate(end + tail)
+}
+
+/// Appends the rows of the logical lines `from..to`.
+priv fn wrap_lines(mut rows: Vec<Row>, text: str, line_starts: [u64], from: u64, to: u64, lim: Limits, mut memo: Memo) needs { Measure } {
+    let b: [u8] = text
+    let sc = Scratch { at: [], xs: [] }
+    for line in from..to {
+        let start = snap(text, line_starts[line])
+        let next = if line + 1 < line_starts.len() { std.num.max(snap(text, line_starts[line + 1]), start) } else { b.len() }
+        let end = next
+        if end > start && b[end - 1] == 10u8 {
+            end -= 1
+            if end > start && b[end - 1] == 13u8 { end -= 1 }
+        }
+        // A line that is known to fit is one row, whatever it holds.
+        if memo.widths[line] <= lim.width + EPS {
+            rows.push(Row { line, start, end })
+        } else {
+            let at = start
+            while true {
+                let stop = row_end(text, at, end, lim, line, at == start, mut memo, mut sc)
+                rows.push(Row { line, start: at, end: stop })
+                if stop >= end { break }
+                at = stop
+            }
+        }
+    }
+}
+
+/// Where the row that starts at `at` ends, on a line that ends at `end`. `first` tells that `at` is
+/// the start of the line `line`.
+priv fn row_end(text: str, at: u64, end: u64, lim: Limits, line: u64, first: bool, mut memo: Memo, mut sc: Scratch) -> u64 needs { Measure } {
+    let b: [u8] = text
+    // One byte past the first cell that does not fit: a byte after that cannot change the cells.
+    let probe = std.num.min(end, at + lim.cols + 2)
+    if printable(b, at, probe) {
+        let over = at + lim.cols
+        if over >= end { return end }
+        let i = over
+        while i < end && b[i] == 32u8 { i += 1 }
+        if i == end { return end }
+        if i == over {
+            while i > at && b[i - 1] != 32u8 { i -= 1 }
+            return if i > at { i } else { over }
+        }
+        // A combining mark could still attach to the last hanging space.
+        if b[i] < 128u8 { return i }
+    }
+    measured_row_end(text, at, end, lim, line, first, mut memo, mut sc)
+}
+
+/// `row_end` for text that needs measuring. It measures from the row's own start, as the row is
+/// drawn, which is what makes tabs land right; and only a window a little longer than the row,
+/// so that a very long line costs linear time.
+///
+/// The whole of a line that fits (its first row is all of it) is remembered in `memo`, so that it is
+/// measured only once, and not at all when a bound on its width proves that it fits.
+priv fn measured_row_end(text: str, at: u64, end: u64, lim: Limits, ix: u64, first: bool, mut memo: Memo, mut sc: Scratch) -> u64 needs { Measure } {
+    if first {
+        if std.f32.is_nan(memo.widths[ix]) { memo.widths[ix] = width_bound(text, at, end, mut memo) }
+        if memo.widths[ix] <= lim.width + EPS { return end }
+    }
+    let line: view str = text[at..end]
+    let b: [u8] = line
+    let window = lim.cols + 8
+    sc.at.clear()
+    sc.at.push(0)
+    let pos: u64 = 0
+    while true {
+        while pos < b.len() && sc.at.len() <= window {
+            pos = std.text.next_grapheme_bytes(b, pos)
+            sc.at.push(pos)
+        }
+        measure_into(line[0..pos], sc.at, mut sc.xs)
+        let shape = direction(sc.xs)
+        let x: f32 = 0.0
+        let brk: u64 = 0
+        for i in 1..sc.at.len() {
+            let (c0, c1) = (sc.at[i - 1], sc.at[i])
+            x += cluster_width(sc.xs[i - 1], sc.xs[i], shape, lim.cell)
+            if is_break_space(std.text.decode_char(line, c0).c) {
+                brk = c1
+            } else if x > lim.width + EPS {
+                return at + if brk > 0 { brk } else if c0 > 0 { c0 } else { c1 }
+            }
+        }
+        if pos >= b.len() {
+            // Its carets run one way, so that however far a window reaches, it adds up the same.
+            if first && shape != .Mixed { memo.widths[ix] = x }
+            return end
+        }
+        window = window * 2
+    }
+    end
+}
+
+/// A width that the text from `from` to `to` (one line, without its break) cannot exceed, or
+/// infinity when none is known. It is the sum of what each piece measures alone, so it needs no
+/// measuring of the line as a whole: printable ASCII is a cell each, a tab is at most twice what a
+/// lone tab measures (it runs to the next tab stop), and a `lone_char` is what the host says for
+/// that character, a quarter more. Control characters and every other character give infinity.
+priv fn width_bound(text: str, from: u64, to: u64, mut memo: Memo) -> f32 needs { Measure } {
+    let b: [u8] = text
+    let plain: u64 = 0
+    let tabs: u64 = 0
+    let wide: f32 = 0.0
+    let i = from
+    while i < to {
+        if i + 16 <= to && printable(b, i, i + 16) {
+            plain += 16
+            i += 16
+        } else if b[i] >= 32u8 && b[i] <= 126u8 {
+            plain += 1
+            i += 1
+        } else if b[i] == 9u8 {
+            tabs += 1
+            i += 1
+        } else if b[i] < 128u8 {
+            return NO_BOUND
+        } else {
+            let d = std.text.decode_char(text, i)
+            let w = glyph_width(text, i, d, mut memo)
+            if !(w < NO_BOUND) { return NO_BOUND }
+            wide += w
+            i += d.len
+        }
+    }
+    let tab = if tabs > 0 { tab_bound(mut memo) } else { 0.0 }
+    if !(tab < NO_BOUND) { return NO_BOUND }
+    // The cell on top is for rounding, and for what may differ by a hair between hosts.
+    plain.to_f32() * memo.cell + tabs.to_f32() * tab + wide * 1.25 + memo.cell
+}
+
+/// What the character `d` at `at` in `text` measures alone, or infinity.
+priv fn glyph_width(text: str, at: u64, d: std.text.Decoded, mut memo: Memo) -> f32 needs { Measure } {
+    let c: u32 = d.c
+    if !lone_char(c) { return NO_BOUND }
+    if memo.glyphs.is_empty() { memo.glyphs = Vec.filled(65536, NAN) }
+    let known = memo.glyphs[c.to_u64()]
+    if !std.f32.is_nan(known) { return known }
+    let xs: Vec<f32> = [0.0, 0.0]
+    let piece = text[at..at + d.len].clone()
+    let w = if Measure.offsets(piece, [0, d.len], mut xs) { (xs[1] - xs[0]).abs() } else { NO_BOUND }
+    let w = if w >= 0.0 && w < 10000.0 { w } else { NO_BOUND }
+    memo.glyphs[c.to_u64()] = w
+    w
+}
+
+/// The most one tab can add to the width of a text, or infinity.
+priv fn tab_bound(mut memo: Memo) -> f32 needs { Measure } {
+    if std.f32.is_nan(memo.tab) {
+        let xs: Vec<f32> = [0.0, 0.0]
+        let w = if Measure.offsets("\t", [0, 1], mut xs) { (xs[1] - xs[0]).abs() } else { NO_BOUND }
+        memo.tab = if w > 0.0 && w < 1000.0 { w * 2.0 } else { NO_BOUND }
+    }
+    memo.tab
+}
+
+/// How caret positions run along a text.
+@derive(Copy, Eq)
+priv enum Direction { Left, Right, Mixed }
+
+priv fn direction(xs: [f32]) -> Direction {
+    let up = false
+    let down = false
+    for i in 1..xs.len() {
+        if xs[i] > xs[i - 1] { up = true }
+        if xs[i] < xs[i - 1] { down = true }
+    }
+    if up && down { .Mixed } else if down { .Left } else { .Right }
+}
+
+/// The width of the cluster between two caret positions. Carets jump where a line changes
+/// direction, so there a step counts for at most four cells.
+priv fn cluster_width(x0: f32, x1: f32, dir: Direction, cell: f32) -> f32 {
+    let w = (x1 - x0).abs()
+    if dir == .Mixed { std.num.min(w, cell * 4.0) } else { w }
+}
+
+/// Whitespace that a row may end after: not the no-break spaces.
+priv fn is_break_space(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) && c != 160 && c != 8199 && c != 8239
+}
+
+/// How many rows the document has; at least one.
+pub fn Layout.row_count(l: Layout) -> u64 { l.rows.len() }
+
+/// Row `i`, or the last one when `i` is past the end.
+pub fn Layout.row(l: Layout, i: u64) -> Row { l.rows[std.num.min(i, l.rows.len() - 1)] }
+
+/// All rows, top to bottom.
+pub fn Layout.rows(l: Layout) -> [Row] { l.rows }
+
+/// The row that shows the caret at `off`. Where a line wraps, that is the row that starts there.
+pub fn Layout.row_for_offset(l: Layout, off: u64) -> u64 {
+    let n = l.rows.view_of().partition_point { r => r.start <= off }
+    if n == 0 { 0 } else { n - 1 }
+}
+
+/// Whether row `i` is the first of its logical line (the one that carries the line number).
+pub fn Layout.is_line_start_row(l: Layout, i: u64) -> bool {
+    i < l.rows.len() && (i == 0 || l.rows[i].line != l.rows[i - 1].line)
+}
+
+/// Whether row `i` is the last of its logical line.
+pub fn Layout.is_line_end_row(l: Layout, i: u64) -> bool {
+    i + 1 >= l.rows.len() || l.rows[i].line != l.rows[i + 1].line
+}
+
+/// Row `i` with its ends made safe to slice `text` with, even if `text` is not what was synced.
+priv fn Layout.span(l: Layout, text: str, i: u64) -> (u64, u64) {
+    let r = l.row(i)
+    let start = snap(text, r.start)
+    (start, std.num.max(snap(text, r.end), start))
+}
+
+/// The x of offsets `a <= b` in row `i`, both clamped to the row.
+priv fn Layout.xs(l: Layout, text: str, i: u64, a: u64, b: u64) -> (f32, f32) needs { Measure } {
+    let (start, end) = l.span(text, i)
+    let from = std.num.clamp(snap(text, a), start, end) - start
+    let to = std.num.max(std.num.clamp(snap(text, b), start, end) - start, from)
+    if printable(text, start, end) {
+        let cell = cell_width()
+        (from.to_f32() * cell, to.to_f32() * cell)
+    } else {
+        let xs: Vec<f32> = []
+        measure_into(text[start..end], [from, to], mut xs)
+        (xs[0], xs[1])
+    }
+}
+
+/// The caret x of `off` in row `row_ix`, from the left of the text area. Spaces that hang past the
+/// edge give an x greater than the wrap width.
+pub fn Layout.x_for_offset(l: Layout, text: str, row_ix: u64, off: u64) -> f32 needs { Measure } {
+    l.xs(text, row_ix, off, off).0
+}
+
+/// The grapheme boundary of row `row_ix` closest to `x`. The end of a wrapped row belongs to the
+/// next row, so there the answer is at most the last boundary before it.
+pub fn Layout.offset_for_x(l: Layout, text: str, row_ix: u64, x: f32) -> u64 needs { Measure } {
+    let ix = std.num.min(row_ix, l.rows.len() - 1)
+    let (start, end) = l.span(text, ix)
+    if start == end { return start }
+    let last = if l.is_line_end_row(ix) { end } else { std.num.max(text.prev_grapheme(end), start) }
+    if printable(text, start, end) {
+        let n = (std.num.max(x, 0.0) / cell_width() + 0.5).floor().to_u64()
+        return if n >= last - start { last } else { start + n }
+    }
+    let line: view str = text[start..end]
+    let at: Vec<u64> = [0]
+    while at[at.len() - 1] < line.len() { at.push(std.text.next_grapheme_bytes(line, at[at.len() - 1])) }
+    let xs: Vec<f32> = []
+    measure_into(line, at, mut xs)
+    let best: u64 = 0
+    for i in 1..at.len() {
+        if start + at[i] <= last && (xs[i] - x).abs() <= (xs[best] - x).abs() { best = i }
+    }
+    start + at[best]
+}
+
+/// The offset under the point `(x, y)` of the text area scrolled to `scroll_y`. Points above the
+/// area hit its first visible row and points below the document hit the last row; clamp `y` to
+/// the view's height first (`clamp_y`) to keep a drag inside the visible rows.
+pub fn Layout.offset_for_point(l: Layout, text: str, x: f32, y: f32, scroll_y: f32, line_h: f32) -> u64 needs { Measure } {
+    let doc_y = std.num.max(y, 0.0) + std.num.max(scroll_y, 0.0)
+    let ix = if line_h > 0.0 { (doc_y / line_h).floor().to_u64() } else { 0 }
+    l.offset_for_x(text, ix, x)
+}
+
+/// The left and right x of the selection `sel_start..sel_end` on row `row_ix`, or `.None` when the
+/// row shows none of it. `line_end` is where the row's logical line ends, before its line break; a
+/// selected line break shows as 6 more points, and any other selection is at least 6 wide.
+pub fn Layout.selection_span(l: Layout, text: str, row_ix: u64, sel_start: u64, sel_end: u64, line_end: u64) -> Option<(f32, f32)> needs { Measure } {
+    if sel_start >= sel_end || row_ix >= l.rows.len() { return .None }
+    let r = l.rows[row_ix]
+    let start = std.num.max(sel_start, r.start)
+    let end = std.num.min(sel_end, r.end)
+    let newline = l.is_line_end_row(row_ix) && sel_start <= line_end && sel_end > line_end
+    if start >= end && !newline { return .None }
+    let (x0, x1) = l.xs(text, row_ix, start, if end > start { end } else { r.end })
+    let left = std.num.min(x0, x1)
+    let right = std.num.max(x0, x1)
+    .Some((left, if newline { right + 6.0 } else { std.num.max(right, left + 6.0) }))
+}

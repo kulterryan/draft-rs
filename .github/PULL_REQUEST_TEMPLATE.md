@@ -16,12 +16,10 @@ Closes #<!-- issue number, or "N/A" -->
 
 Checks run before opening this PR (tick all that apply):
 
-- [ ] `cargo fmt --check`
-- [ ] `cargo clippy`
-- [ ] `cargo test --locked`
-- [ ] `cargo metadata --locked --no-deps`
-- [ ] `cargo build`
-- [ ] `cargo bundle --release` *(bundle-related changes only)*
+- [ ] `blood check`
+- [ ] `blood lint`
+- [ ] `blood test`
+- [ ] `scripts/bundle.sh` *(bundle-related changes only)*
 
 Note any checks you could not run and why.
 
