@@ -112,7 +112,7 @@ Build an ad-hoc signed `Draft.app` with the app icon and document bindings for `
 scripts/bundle.sh
 ```
 
-The release build is written to `target/blood/Draft.app`, or to `DRAFT_APP` when set (a relative path is relative to the directory you run the script from). The new app replaces the old one only after it is complete. Builds are host-native. There is no universal binary workflow.
+The release build is written to `target/blood/Draft.app`, or to `DRAFT_APP` when set (a relative path is relative to the directory you run the script from). The new app replaces the old one only after it is complete. Builds are host-native. There is no universal binary workflow. Tagged releases are built and published by the [release pipeline](#releasing).
 
 ## Update Metadata
 
@@ -131,7 +131,25 @@ DRAFT_BUILD_SHA="$(git rev-parse HEAD)" \
 scripts/bundle.sh
 ```
 
-The script builds a copy of the sources in a temporary directory and writes these values into that copy's `packages/store/build_info.blood`, so your working tree is never modified and several runs can go at once. Changing them requires rebuilding.
+The script builds a copy of the sources in a temporary directory and writes these values into that copy's `packages/store/build_info.blood`, so your working tree is never modified and several runs can go at once. Changing them requires rebuilding. The release pipeline enables update checks with these values.
+
+## Releasing
+
+Releases are built and published by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a tag matching `v*` is pushed.
+
+1. Set the version to `X.Y.Z` in `assets/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`), `packages/store/build_info.blood` and `SECURITY.md`.
+2. Move the `Unreleased` entries in `CHANGELOG.md` under a `## X.Y.Z - YYYY-MM-DD` heading. The workflow uses that section as the GitHub release notes and fails if it is missing or empty.
+3. Verify the metadata locally, commit the changes, then tag and push:
+
+   ```sh
+   scripts/verify-release.sh vX.Y.Z
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+The workflow verifies the tag against the app version and changelog, installs the pinned Blood toolchain, runs `blood check`, `blood lint` and `blood test`, and builds `Draft.app` with update checks enabled. It publishes `Draft-macos.zip` and `Draft-macos.zip.sha256` on the GitHub release, with the changelog section as the release notes. Tags containing a hyphen, such as `v0.2.0-rc.1`, are published as prereleases.
+
+The app is ad-hoc signed, not notarized.
 
 ## Persistence
 
@@ -146,8 +164,6 @@ Session state uses `notes-session` as a manifest and stores recoverable draft co
 - `packages/layout` — word wrap, hit testing and window geometry
 - `packages/store` — settings, session and document files, update-release parsing
 - `packages/native` — AppKit bridge for menus, alerts and Finder opens
-
-The earlier Rust sources remain in `src/` for reference and are no longer built.
 
 ## Dependencies
 

@@ -36,14 +36,10 @@ For bundle-related changes, also run:
 scripts/bundle.sh
 ```
 
-## Rust sources
-
-The Rust sources in `src/`, along with the Cargo files, remain for now as the reference for the rewrite. Draft is built from the Blood code in `app/` and `packages/`; do not change `src/` to change the app.
-
 ## Pull Requests
 
 - Describe the user-visible change and why it is needed.
 - Keep PRs small; separate refactors from behavior changes when practical.
 - Include screenshots or screen recordings for UI changes.
-- Update README, CHANGELOG, or docs when behavior, setup, or release process changes.
+- Update README, CHANGELOG, or docs when behavior, setup, or release process changes. Releases are cut from tags as described in the README's Releasing section.
 - Note the commands you ran and any checks you could not run.

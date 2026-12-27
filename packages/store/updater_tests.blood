@@ -23,7 +23,11 @@ test "releases_url names the repository" {
 }
 
 test "build info is a valid version with updates off" {
-    assert VERSION == "0.1.0" && !UPDATES_ENABLED && BUILD_SHA == ""
+    let valid = try {
+        let _ = semver.Version.parse(VERSION.clone())?
+        true
+    } catch { semver.Error { .. } => false }
+    assert valid && !UPDATES_ENABLED && BUILD_SHA == ""
 }
 
 test "a newer semantic version is an update" {

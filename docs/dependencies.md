@@ -17,15 +17,9 @@ Draft's packages (`app`, `packages/core`, `packages/layout`, `packages/store`, `
 
 `packages/native` compiles `mac/draft_mac.m` and links AppKit and Foundation. It provides the app menus, alerts, right-click menu, Finder opens and update-check requests that `ui` does not expose.
 
-## Rust sources
-
-The Rust sources in `src/`, `Cargo.toml` and `Cargo.lock` remain as the reference for the rewrite and are not built by CI or the release workflow. The `block` compatibility patch in `vendor/block-0.1.6` belongs to that Cargo build only, and Draft in Blood does not use it. Remove it with the Rust sources.
-
 ## License and Provenance
 
-The vendored `block` crate is a copy of upstream `block` 0.1.6 (author Steven Sheldon, MIT). It retains the upstream README and Cargo metadata so provenance stays visible.
-
-Draft itself is MIT licensed. Keep third-party license notices intact when updating vendored code.
+Draft itself is MIT licensed. The Blood packages and other third-party code keep their own license notices; keep those notices intact when updating dependencies.
 
 ## Maintenance Guidance
 

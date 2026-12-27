@@ -8,13 +8,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  release:
     runs-on: macos-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify release metadata
+        run: |
+          scripts/verify-release.sh "$GITHUB_REF_NAME"
+          scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
 
       - name: Install Blood
         env:
@@ -48,19 +57,39 @@ jobs:
           DRAFT_ENABLE_UPDATES: "1"
         run: scripts/bundle.sh
 
+      - name: Verify bundle
+        run: |
+          app=target/blood/Draft.app
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          expected=${GITHUB_REF_NAME#v}
+          [[ $version == "$expected" ]] || {
+            echo "Draft.app version $version does not match $GITHUB_REF_NAME" >&2
+            exit 1
+          }
+          codesign --verify --strict "$app"
+
       - name: Zip app
         run: ditto -c -k --sequesterRsrc --keepParent target/blood/Draft.app Draft-macos.zip
+
+      - name: Write checksum
+        run: shasum -a 256 Draft-macos.zip > Draft-macos.zip.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Draft-macos
-          path: Draft-macos.zip
+          path: |
+            Draft-macos.zip
+            Draft-macos.zip.sha256
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          name: Draft ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/release-notes.md
           draft: false
-          prerelease: false
-          files: Draft-macos.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            Draft-macos.zip
+            Draft-macos.zip.sha256
